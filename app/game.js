@@ -436,8 +436,6 @@
     if (MAPS.maps.length) {
       html += `<h2>Maps</h2><div class="row">${MAPS.maps.map(m => `<button class="btn" data-act="mapall" data-map="${esc(m.id)}">${esc(m.title)}</button>`).join('')}</div>`;
     }
-    html += `<h2>Open on another device</h2><div class="card qrcard"><div class="qr">${typeof QR !== 'undefined' ? QR.svg(location.origin + location.pathname.replace(/index\.html$/, '')) : ''}</div>
-      <p class="muted small" style="margin:0">Scan to open this game's page on your phone. It's just the page's address, drawn here: no QR service and no tracking. Your progress doesn't come along; use Backup for that.</p></div>`;
     html += `<h2>Backup</h2><div class="card">
       <p class="small muted">Progress is saved in this browser only. To move it to another device, export here and import there.</p>
       <div class="row"><button class="btn" data-act="export">Export code</button><button class="btn" data-act="import">Import code</button><button class="btn danger" data-act="reset">Reset progress</button></div></div>`;
