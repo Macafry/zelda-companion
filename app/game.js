@@ -13,7 +13,7 @@
 
   let G, FACTS = [], MAPS = { maps: [], landmarks: [] };
   const M = {}, AREA = {}, ITEM = {}, TYPE = {}, FACT = {}, LM = {}, MAP = {}, GROUPS = {};
-  let S, DONE = new Set(), storageOK = true;
+  let S, DONE = new Set(), storageOK = true, firstRun = false;
   const expanded = new Set();   // fact ids expanded (this session)
   const revealed = new Set();   // sections whose upcoming items are shown (this session)
   let listGroup = 'all', listStatus = 'open';
@@ -25,8 +25,7 @@
 
   // ---------------------------------------------------------------- state
   function defaultState() {
-    const m = G.defaultMilestone && M[G.defaultMilestone] ? G.defaultMilestone : G.milestones[0].id;
-    return { v: 1, m, d: [], h: {}, s: { future: false } };
+    return { v: 1, m: G.milestones[0].id, d: [], h: {}, s: { future: false } };
   }
   function cleanState(s) {
     const base = defaultState();
@@ -39,9 +38,12 @@
       s: Object.assign(base.s, s.s && typeof s.s === 'object' ? s.s : {}),
     };
   }
+  // Returns null on a first visit (nothing saved yet), so the app can ask where the player is.
   function loadState() {
-    try { return cleanState(JSON.parse(localStorage.getItem(STORE + G.slug) || 'null')); }
-    catch (e) { storageOK = false; return defaultState(); }
+    try {
+      const raw = localStorage.getItem(STORE + G.slug);
+      return raw ? cleanState(JSON.parse(raw)) : null;
+    } catch (e) { storageOK = false; return null; }
   }
   function save() {
     DONE = new Set(S.d);
@@ -433,6 +435,22 @@
     return html;
   }
 
+  function renderSetup() {
+    const first = G.milestones[0];
+    const opts = G.milestones.map(m => `<option value="${esc(m.id)}">${m.i + 1}. ${esc(m.label)}</option>`).join('');
+    return `<div class="hero" style="padding-top:22px"><h1 style="font-size:1.4rem">Where are you in the game?</h1>
+      <p class="muted">This is asked once. It decides what the tracker shows, so nothing past your point is listed. You can change it any time under More.</p></div>
+      <div class="card"><h3>Starting fresh</h3><p class="muted small">Begin at: ${esc(first.label)}.</p>
+        <button class="btn primary" data-act="setup" data-to="${esc(first.id)}">I'm just starting</button></div>
+      <div class="card"><h3>Already playing</h3>
+        <p class="muted small">Pick the last milestone you've reached. These are names of places and dungeons only.</p>
+        <select id="ssel" aria-label="Last milestone reached">${opts}</select>
+        <p class="muted small" id="scheck" style="margin:8px 0 0">${first.check ? 'How to tell: ' + esc(first.check) : ''}</p>
+        <div class="row" style="margin-top:10px"><button class="btn primary" data-act="setup">Start from here</button></div></div>
+      <div class="card"><h3>Have a backup code?</h3><p class="muted small">Restore progress you exported on another device.</p>
+        <button class="btn" data-act="import">Import code</button></div>`;
+  }
+
   // ---------------------------------------------------------------- actions
   function setMilestone(id) {
     S.m = id; save(); render();
@@ -545,21 +563,41 @@
         try {
           const raw = $('icode').value.trim();
           const obj = JSON.parse(raw.startsWith('{') ? raw : b64d(raw));
-          S = cleanState(obj); save(); closeDialog(); render(); toast('Progress imported');
+          S = cleanState(obj); firstRun = false; save(); closeDialog(); location.hash = 'now'; render(); toast('Progress imported');
         } catch (err) { toast("That code didn't work"); }
         break;
+      case 'setup': {
+        const id = el.dataset.to || ($('ssel') && $('ssel').value);
+        if (!M[id]) break;
+        S.m = id; firstRun = false; save(); location.hash = 'now'; render();
+        toast('Tracking from: ' + mlabel(id));
+        break;
+      }
       case 'reset':
-        if (confirm('Reset all progress for this game in this browser?')) { S = defaultState(); save(); render(); toast('Progress reset'); }
+        if (confirm('Reset all progress for this game in this browser?')) {
+          try { localStorage.removeItem(STORE + G.slug); } catch (err) { /* nothing saved */ }
+          S = defaultState(); DONE = new Set(); firstRun = true; render(); toast('Progress reset');
+        }
         break;
     }
   });
   document.addEventListener('change', e => {
     if (e.target.dataset && e.target.dataset.act === 'future') { S.s.future = e.target.checked; save(); }
+    if (e.target.id === 'ssel') {
+      const m = M[e.target.value];
+      $('scheck').textContent = m && m.check ? 'How to tell: ' + m.check : '';
+    }
   });
   $('dlg').addEventListener('click', e => { if (e.target === $('dlg')) closeDialog(); });
 
   // ---------------------------------------------------------------- routing
   function render() {
+    if (firstRun) {
+      $('view').innerHTML = renderSetup();
+      document.querySelectorAll('nav.tabs a').forEach(a => a.classList.remove('on'));
+      $('where').textContent = 'Not set up';
+      return;
+    }
     const [tab, arg] = (location.hash.slice(1) || 'now').split('/');
     const views = {
       now: renderNow, areas: renderAreas, area: () => renderArea(decodeURIComponent(arg || '')),
@@ -584,7 +622,9 @@
       (MAPS.maps || []).forEach(m => { MAP[m.id] = m; });
       (MAPS.landmarks || []).forEach(l => { LM[l.id] = l; });
       FACTS.forEach(f => { FACT[f.id] = f; if (f.group) (GROUPS[f.group] = GROUPS[f.group] || []).push(f); });
-      S = loadState(); DONE = new Set(S.d);
+      S = loadState();
+      if (!S) { S = defaultState(); firstRun = true; }
+      DONE = new Set(S.d);
       if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
       document.title = G.shortTitle || G.title;
       $('title').textContent = G.shortTitle || G.title;
