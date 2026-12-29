@@ -12,7 +12,7 @@
   };
 
   let G, FACTS = [], MAPS = { maps: [], landmarks: [] };
-  const M = {}, AREA = {}, ITEM = {}, TYPE = {}, FACT = {}, LM = {}, MAP = {}, GROUPS = {};
+  const M = {}, AREA = {}, ITEM = {}, TYPE = {}, FACT = {}, LM = {}, MAP = {}, GROUPS = {}, ORDER = {};
   let S, DONE = new Set(), storageOK = true, firstRun = false;
   const expanded = new Set();   // fact ids expanded (this session)
   const revealed = new Set();   // sections whose upcoming items are shown (this session)
@@ -77,7 +77,7 @@
       (b.value || 0) - (a.value || 0) ||
       (DISC[b.discover] || 0) - (DISC[a.discover] || 0) ||
       opensAt(a) - opensAt(b) ||
-      String(a.name).localeCompare(String(b.name)));
+      ORDER[a.id] - ORDER[b.id]);
   }
   const byStatus = (list, st) => list.filter(f => status(f) === st);
 
@@ -95,7 +95,7 @@
     else if (f.availability === 'choice') out.push(badge('Choice', 'violet'));
     else if (f.availability === 'temporary') out.push(badge('Temporary', 'amber'));
     if (f.postgame === false && f.availability === 'safe') out.push(badge('Before the ending', 'amber'));
-    if (f.discover === 'obscure') out.push(badge('Hidden trigger', 'amber'));
+    if (f.discover === 'obscure') out.push(badge('Hard to find alone', 'amber'));
     else if (f.discover === 'hidden') out.push(badge('Easy to miss', 'amber'));
     if (f.confidence !== 'confirmed') out.push(badge('Unverified', 'amber'));
     if (st === 'future') out.push(badge('Opens: ' + mlabel(f.window.opens)));
@@ -219,7 +219,11 @@
     if (!facts.length && !opts.always) return '';
     const head = `<h2>${esc(title)} <span class="count">${facts.length}</span></h2>`;
     const intro = opts.intro ? `<p class="muted small">${opts.intro}</p>` : '';
-    const list = facts.length ? facts.map(card).join('') : `<p class="empty">${esc(opts.empty || 'Nothing here.')}</p>`;
+    const key = opts.key || title;
+    const cut = opts.limit && facts.length > opts.limit + 2 && !revealed.has('more-' + key);
+    const shown = cut ? facts.slice(0, opts.limit) : facts;
+    let list = shown.length ? shown.map(card).join('') : `<p class="empty">${esc(opts.empty || 'Nothing here.')}</p>`;
+    if (cut) list += `<button class="btn" style="width:100%" data-act="reveal" data-key="more-${esc(key)}">Show ${facts.length - opts.limit} more</button>`;
     return head + intro + list;
   }
 
@@ -263,9 +267,9 @@
 
     html += section('Gone at the next milestone', closingNext);
     html += section('Choices open now', choices, { intro: 'Mutually exclusive. Picking one rules out the others.' });
-    html += section('Missable later', closingLater, { intro: 'Not urgent yet, but these close at a later milestone.' });
-    html += section('Easy to miss, open now', easyMiss, { intro: 'Things you might not find just by exploring.' });
-    html += section('Gear worth getting now', gear);
+    html += section('Missable later', closingLater, { intro: 'Not urgent yet, but these close at a later milestone.', limit: 5 });
+    html += section('Easy to miss, open now', easyMiss, { intro: 'Things you might not find just by exploring. Most valuable first.', limit: 5 });
+    html += section('Gear worth getting now', gear, { limit: 5 });
 
     const rest = open.filter(f => !shown.has(f.id));
     const byArea = {};
@@ -635,7 +639,7 @@
       (G.types || []).forEach(t => { TYPE[t.id] = t; });
       (MAPS.maps || []).forEach(m => { MAP[m.id] = m; });
       (MAPS.landmarks || []).forEach(l => { LM[l.id] = l; });
-      FACTS.forEach(f => { FACT[f.id] = f; if (f.group) (GROUPS[f.group] = GROUPS[f.group] || []).push(f); });
+      FACTS.forEach((f, i) => { FACT[f.id] = f; ORDER[f.id] = i; if (f.group) (GROUPS[f.group] = GROUPS[f.group] || []).push(f); });
       S = loadState();
       if (!S) { S = defaultState(); firstRun = true; }
       DONE = new Set(S.d);
