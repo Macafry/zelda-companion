@@ -16,6 +16,7 @@
   let S, DONE = new Set(), storageOK = true, firstRun = false;
   const expanded = new Set();   // fact ids expanded (this session)
   const revealed = new Set();   // sections whose upcoming items are shown (this session)
+  const unveiled = new Set();   // marked maps the player chose to show (this session)
   let listGroup = 'all', listStatus = 'open';
 
   const $ = id => document.getElementById(id);
@@ -25,7 +26,7 @@
 
   // ---------------------------------------------------------------- state
   function defaultState() {
-    return { v: 1, m: G.milestones[0].id, d: [], h: {}, s: { future: false } };
+    return { v: 1, m: G.milestones[0].id, d: [], h: {}, s: { future: false, markers: false } };
   }
   function cleanState(s) {
     const base = defaultState();
@@ -205,9 +206,13 @@
            + `<circle cx="${p.x * W}" cy="${p.y * H}" r="${s * 0.5}" fill="#ee7a72" stroke="#fff" stroke-width="${s / 5}"/>`;
     }
     const cap = esc(m.title) + (marks.pin && marks.pin.approx ? ' · pin is approximate' : '');
-    const attrs = interactive ? ` data-act="map" data-map="${esc(mapId)}" data-marks="${esc(JSON.stringify(marks))}"` : '';
-    return `<figure class="mapfig"${attrs}><img src="${esc(m.file)}" alt="${esc(m.title)} map" width="${W}" height="${H}" loading="lazy">`
-      + `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">${svg}</svg><figcaption class="cap">${cap}</figcaption></figure>`;
+    // Maps that print other collectibles' positions stay blurred until the player taps them.
+    const veiled = m.markers && !S.s.markers && !unveiled.has(mapId);
+    const attrs = veiled ? ` data-act="unveil" data-map="${esc(mapId)}"`
+      : interactive ? ` data-act="map" data-map="${esc(mapId)}" data-marks="${esc(JSON.stringify(marks))}"` : '';
+    const veil = veiled ? `<div class="veil"><b>This map shows other items' locations</b><span>Tap to show it</span></div>` : '';
+    return `<figure class="mapfig${veiled ? ' veiled' : ''}"${attrs}><img src="${esc(m.file)}" alt="${esc(m.title)} map" width="${W}" height="${H}" loading="lazy">`
+      + `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">${svg}</svg><figcaption class="cap">${cap}</figcaption>${veil}</figure>`;
   }
 
   function section(title, facts, opts = {}) {
@@ -416,6 +421,7 @@
       <div class="row" style="margin-top:10px"><button class="btn primary" data-act="move">Set milestone</button></div>
       <p class="muted small" style="margin:8px 0 0">Moving forward first checks whether anything would be locked.</p></div>`;
     html += `<h2>Spoilers</h2><div class="card"><label class="switch"><input type="checkbox" data-act="future"${S.s.future ? ' checked' : ''}> Always show upcoming content by name</label>
+      <label class="switch" style="margin-top:10px"><input type="checkbox" data-act="markers"${S.s.markers ? ' checked' : ''}> Show maps that mark other items without blurring them</label>
       <p class="muted small" style="margin:8px 0 0">Off: content past your milestone shows as a count until you tap "Show names". Hints are always one tier at a time.</p></div>`;
     html += `<h2>How hints work</h2><div class="card small">
       <p><b>1 Nudge:</b> what to look for, or which tool or time of day matters. No place.</p>
@@ -540,6 +546,13 @@
       case 'map': try { showMap(el.dataset.map, JSON.parse(el.dataset.marks || '{}')); } catch (err) { showMap(el.dataset.map, {}); } break;
       case 'mapall': showAllLandmarks(el.dataset.map); break;
       case 'zoom': el.classList.toggle('zoom'); break;
+      case 'unveil': {
+        // Re-render the dialog or the hint the map sits in, now unblurred.
+        e.stopPropagation(); unveiled.add(el.dataset.map);
+        if (fid) refreshCards(fid);
+        else if ($('dlg').open) { const fig = el; fig.classList.remove('veiled'); fig.removeAttribute('data-act'); const v = fig.querySelector('.veil'); if (v) v.remove(); }
+        break;
+      }
       case 'close': closeDialog(); break;
       case 'advance': if (G.milestones[cur() + 1]) tryMove(G.milestones[cur() + 1].id); break;
       case 'move': tryMove($('msel').value); break;
@@ -583,6 +596,7 @@
   });
   document.addEventListener('change', e => {
     if (e.target.dataset && e.target.dataset.act === 'future') { S.s.future = e.target.checked; save(); }
+    if (e.target.dataset && e.target.dataset.act === 'markers') { S.s.markers = e.target.checked; save(); }
     if (e.target.id === 'ssel') {
       const m = M[e.target.value];
       $('scheck').textContent = m && m.check ? 'How to tell: ' + m.check : '';

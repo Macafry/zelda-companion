@@ -165,6 +165,14 @@ details.src a { word-break: break-word; }
 .mapfig img { display: block; width: 100%; height: auto; }
 .mapfig svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .mapfig .cap { position: absolute; left: 8px; bottom: 6px; font-size: .75rem; background: rgba(0,0,0,.6); color: #fff; padding: 2px 8px; border-radius: 6px; }
+.mapfig.veiled img { filter: blur(18px) saturate(.6); transform: scale(1.05); }
+.mapfig.veiled svg, .mapfig.veiled .cap { display: none; }
+.mapfig.veiled { cursor: pointer; }
+.veil {
+  position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 4px; text-align: center; padding: 12px; color: #fff; background: rgba(8, 12, 16, .45); font-size: .9rem;
+}
+.veil span { font-size: .8rem; opacity: .85; text-decoration: underline; }
 .mapscroll { overflow: auto; max-height: 72vh; border-radius: 10px; -webkit-overflow-scrolling: touch; }
 .mapscroll.zoom .mapfig { width: 220%; cursor: zoom-out; }
 .mapscroll .mapfig { cursor: zoom-in; }
