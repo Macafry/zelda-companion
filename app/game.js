@@ -416,7 +416,8 @@
     let svg = `<svg class="world" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(w.title)}">`
       + (sky ? `<defs><linearGradient id="sky-${esc(wid)}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a78bd"/><stop offset="1" stop-color="#a3cdee"/></linearGradient></defs><rect width="${W}" height="${H}" fill="url(#sky-${esc(wid)})"/>`
              : `<rect width="${W}" height="${H}" fill="#cbbb8e"/>`);
-    let labels = '';
+    const wanted = [];                              // labels, placed after all shapes so none overlap
+    const mini = !!(opts.highlight || opts.at);
     for (const p of w.places || []) {
       const x = p.x * W, y = p.y * H, r = Math.max(10, (p.r || 0.02) * W);
       const a = p.area ? AREA[p.area] : null;
@@ -439,10 +440,33 @@
       }
       const g = shape + extra;
       svg += a && opts.links ? `<a href="#area/${encodeURIComponent(a.id)}">${g}</a>` : g;
-      if (named) labels += `<text x="${x}" y="${y + r + 36}" text-anchor="middle" font-size="${hl ? 40 : 33}" font-weight="${hl ? 700 : 600}" fill="#fff" stroke="#0b1a26" stroke-width="7" paint-order="stroke" font-family="sans-serif">${esc(p.label)}</text>`;
+      // Small "where is it" maps only name the place itself and what you'd steer by.
+      if (named && (!mini || hl || p.kind === 'town' || p.kind === 'pillar')) {
+        wanted.push({ x, y, r, hl, text: mini && p.kind === 'pillar' ? p.label.replace(/^To | \(.*\)$/g, '') : p.label, rank: hl ? 0 : p.kind === 'town' ? 1 : p.area ? 2 : p.kind === 'pillar' ? 3 : 4 });
+      }
     }
     if (opts.at) svg += `<circle cx="${opts.at.x * W}" cy="${opts.at.y * H}" r="26" fill="none" stroke="#ee7a72" stroke-width="7"/>`;
-    return svg + labels + '</svg>';
+    return svg + placeLabels(wanted, W, H) + '</svg>';
+  }
+  // Try below, above, right, left, then further out; a label with no free spot is left off (the shape
+  // still links to the place), so names never sit on top of each other.
+  function placeLabels(wanted, W, H) {
+    const taken = [];
+    let out = '';
+    for (const l of wanted.sort((a, b) => a.rank - b.rank)) {
+      const fs = l.hl ? 34 : 27, wd = l.text.length * fs * 0.55, g = l.r + 8;
+      const spots = [[0, g + fs], [0, -g], [g + wd / 2, fs / 3], [-g - wd / 2, fs / 3], [0, g + fs * 2.2], [0, -g - fs * 1.2]];
+      for (let i = 0; i < spots.length; i++) {
+        const cx = Math.min(W - wd / 2 - 4, Math.max(wd / 2 + 4, l.x + spots[i][0])), y = l.y + spots[i][1];
+        const box = [cx - wd / 2, y - fs * 0.85, cx + wd / 2, y + fs * 0.25];
+        if (box[1] < 0 || box[3] > H) continue;
+        if (taken.some(t => box[0] < t[2] && box[2] > t[0] && box[1] < t[3] && box[3] > t[1])) continue;
+        taken.push(box);
+        out += `<text x="${cx}" y="${y}" text-anchor="middle" font-size="${fs}" font-weight="${l.hl ? 700 : 600}" fill="#fff" stroke="#0b1a26" stroke-width="6" paint-order="stroke" font-family="sans-serif">${esc(l.text)}</text>`;
+        break;
+      }
+    }
+    return out;
   }
   function locatorHTML(a) {
     const loc = a.locator;
@@ -615,7 +639,11 @@
     if (!a) return '<p class="empty">Unknown area.</p>';
     const info = areaInfo(a);
     let html = `<p style="margin-top:14px"><a href="#areas">‹ All areas</a></p><h2 style="font-size:1.3rem;margin-top:6px">${esc(a.name)}</h2>`;
-    if (a.about || a.getThere || a.locator) {
+    // Where it is and how to get there stays hidden for places not reached yet, unless asked.
+    const known = allDone(a.opens) || S.s.future || revealed.has('about-' + id);
+    if (!known) {
+      html += `<div class="card small">You haven't reached this place yet. <button class="link" data-act="reveal" data-key="about-${esc(id)}">Show where it is (minor story spoiler)</button></div>`;
+    } else if (a.about || a.getThere || a.locator) {
       html += `<div class="card small">${a.about ? `<p>${esc(a.about)}</p>` : ''}${a.getThere ? `<p style="margin:0"><b>Getting there:</b> ${esc(a.getThere)}</p>` : ''}${locatorHTML(a)}</div>`;
     }
     html += `<div class="card ${info.level === 'grey' ? '' : info.level}"><div class="eyebrow">Can I safely leave?</div><p style="margin:0">${esc(info.verdict)}</p></div>`;
