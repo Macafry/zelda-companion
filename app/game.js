@@ -122,8 +122,8 @@
 
   function windowText(f) {
     const o = f.window && f.window.opens, c = f.window && f.window.closes;
-    const from = o ? `From ${esc(mlabel(o))}` : 'From the start';
-    return c ? `${from}; gone once you reach ${esc(mlabel(c))}` : `${from}; never closes`;
+    const from = `Opens at: ${o ? esc(mlabel(o)) : 'the start'}`;
+    return c ? `${from}<br>Gone at: ${esc(mlabel(c))}` : `${from}<br>Never closes`;
   }
 
   function body(f) {
@@ -184,20 +184,23 @@
   function mapFigure(mapId, marks = {}, interactive = true) {
     const m = MAP[mapId];
     if (!m) return `<p class="muted small">No map of this place yet.</p>`;
-    const W = m.width || 1000, H = m.height || 1000, s = W / 70;
+    // Marker sizes are fractions of the image width, so they look the same at any resolution.
+    const W = m.width || 1000, H = m.height || 1000, s = W / 40;
     let svg = '';
     if (marks.region) {
       const r = marks.region;
       svg += `<circle cx="${r.x * W}" cy="${r.y * H}" r="${(r.r || 0.1) * W}" fill="rgba(227,181,77,.20)" stroke="#e3b54d" stroke-width="${W / 260}" stroke-dasharray="${W / 90} ${W / 130}"/>`;
     }
-    for (const l of marks.landmarks || []) {
-      svg += `<circle cx="${l.x * W}" cy="${l.y * H}" r="${s * 0.45}" fill="#7cc7e8" stroke="#08141a" stroke-width="${s / 5}"/>`;
-      if (marks.labels) svg += `<text x="${l.x * W + s * 0.7}" y="${l.y * H + s * 0.35}" font-size="${s * 1.1}" fill="#fff" stroke="#000" stroke-width="${s / 4}" paint-order="stroke" font-family="sans-serif">${esc(l.name)}</text>`;
+    const lms = marks.landmarks || [];
+    for (const l of lms) {
+      if (lms.length === 1) svg += `<circle cx="${l.x * W}" cy="${l.y * H}" r="${s * 1.6}" fill="none" stroke="#7cc7e8" stroke-width="${s / 4}" opacity=".8"/>`;
+      svg += `<circle cx="${l.x * W}" cy="${l.y * H}" r="${s * 0.5}" fill="#7cc7e8" stroke="#08141a" stroke-width="${s / 5}"/>`;
+      if (marks.labels) svg += `<text x="${l.x * W + s * 0.8}" y="${l.y * H + s * 0.4}" font-size="${s * (lms.length === 1 ? 1.2 : 0.95)}" fill="#fff" stroke="#000" stroke-width="${s / 4}" paint-order="stroke" font-family="sans-serif">${esc(l.name)}</text>`;
     }
     if (marks.pin) {
       const p = marks.pin;
-      svg += `<circle cx="${p.x * W}" cy="${p.y * H}" r="${s * 1.9}" fill="none" stroke="#ee7a72" stroke-width="${s / 3}" opacity=".75"/>`
-           + `<circle cx="${p.x * W}" cy="${p.y * H}" r="${s * 0.75}" fill="#ee7a72" stroke="#fff" stroke-width="${s / 4}"/>`;
+      svg += `<circle cx="${p.x * W}" cy="${p.y * H}" r="${s * 1.4}" fill="none" stroke="#ee7a72" stroke-width="${s / 4}" opacity=".8"/>`
+           + `<circle cx="${p.x * W}" cy="${p.y * H}" r="${s * 0.5}" fill="#ee7a72" stroke="#fff" stroke-width="${s / 5}"/>`;
     }
     const cap = esc(m.title) + (marks.pin && marks.pin.approx ? ' · pin is approximate' : '');
     const attrs = interactive ? ` data-act="map" data-map="${esc(mapId)}" data-marks="${esc(JSON.stringify(marks))}"` : '';
@@ -246,8 +249,8 @@
       const ponr = next.pointOfNoReturn || next.warning;
       if (ponr) html += `<div class="card red"><h3>${next.pointOfNoReturn ? 'Point of no return ahead' : 'Before you move on'}</h3><p>${esc(next.warning || 'Once you reach the next milestone, earlier content may not be reachable.')}</p></div>`;
       html += closingNext.length
-        ? `<div class="card red"><h3>Advancing locks ${closingNext.length} thing${closingNext.length > 1 ? 's' : ''}</h3><p class="small">These are gone once you reach <b>${esc(next.label)}</b>. They're listed below.</p></div>`
-        : `<div class="card green"><h3>Advancing locks nothing</h3><p class="small">Nothing you can get now is lost by reaching <b>${esc(next.label)}</b>.</p></div>`;
+        ? `<div class="card red"><h3>Advancing locks ${closingNext.length} thing${closingNext.length > 1 ? 's' : ''}</h3><p class="small">These are gone at the next milestone, <b>${esc(next.label)}</b>. They're listed below.</p></div>`
+        : `<div class="card green"><h3>Advancing locks nothing</h3><p class="small">Nothing you can get now is lost at the next milestone, <b>${esc(next.label)}</b>.</p></div>`;
       if (next.prep) html += `<div class="card"><h3>Ready for what's next?</h3><p class="small">${esc(next.prep)}</p></div>`;
     }
 
@@ -279,11 +282,11 @@
     let level, short, verdict;
     if (urgent.length) {
       level = 'red'; short = `${urgent.length} gone after the next milestone`;
-      verdict = `Not yet. ${urgent.length} thing${urgent.length > 1 ? 's' : ''} here ${urgent.length > 1 ? 'are' : 'is'} gone once you reach ${next ? next.label : 'the next milestone'}.`;
+      verdict = `Not yet. ${urgent.length} thing${urgent.length > 1 ? 's' : ''} here ${urgent.length > 1 ? 'are' : 'is'} gone at the next milestone${next ? ` (${next.label})` : ''}.`;
     } else if (later.length) {
       const soonest = Math.min(...later.map(closesAt));
       level = 'amber'; short = `${open.length} open · ${later.length} missable later`;
-      verdict = `Yes, for now. ${later.length} missable thing${later.length > 1 ? 's' : ''} here stay${later.length > 1 ? '' : 's'} available until ${G.milestones[soonest].label}.`;
+      verdict = `Yes, for now. ${later.length} missable thing${later.length > 1 ? 's' : ''} here stay${later.length > 1 ? '' : 's'} available until the milestone "${G.milestones[soonest].label}".`;
     } else if (open.length) {
       level = 'grey'; short = `${open.length} open · safe to come back`;
       verdict = `Yes. ${open.length} thing${open.length > 1 ? 's' : ''} left here, and you can come back for all of them.`;
@@ -322,11 +325,15 @@
     const c = cur(), info = areaInfo(a);
     let html = `<p style="margin-top:14px"><a href="#areas">‹ All areas</a></p><h2 style="font-size:1.3rem;margin-top:6px">${esc(a.name)}</h2>`;
     html += `<div class="card ${info.level === 'grey' ? '' : info.level}"><div class="eyebrow">Can I safely leave?</div><p style="margin:0">${esc(info.verdict)}</p></div>`;
-    for (const ch of a.changes || []) {
-      const at = mi(ch.at);
-      if (at == null) continue;
-      if (at > c) html += `<div class="card amber small"><b>Changes at ${esc(mlabel(ch.at))}:</b> ${esc(ch.note)}</div>`;
-      else html += `<div class="card small"><b>Changed at ${esc(mlabel(ch.at))}:</b> ${esc(ch.note)}</div>`;
+    const changes = (a.changes || []).filter(ch => mi(ch.at) != null);
+    for (const ch of changes.filter(ch => mi(ch.at) <= c)) {
+      html += `<div class="card small"><b>Changed at ${esc(mlabel(ch.at))}:</b> ${esc(ch.note)}</div>`;
+    }
+    const upcoming = changes.filter(ch => mi(ch.at) > c);
+    if (upcoming.length) {
+      html += S.s.future || revealed.has('chg-' + id)
+        ? upcoming.map(ch => `<div class="card amber small"><b>Changes at ${esc(mlabel(ch.at))}:</b> ${esc(ch.note)}</div>`).join('')
+        : `<div class="card small">This area changes later in the game, so some of it is worth a revisit. <button class="link" data-act="reveal" data-key="chg-${esc(id)}">Show how (minor story spoiler)</button></div>`;
     }
     const maps = (a.maps || []).filter(mid => MAP[mid]);
     if (maps.length) {

@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e1215">
+<title>Companion</title>
+<link rel="stylesheet" href="../app/app.css?v=20261229180632">
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <a class="home" href="../" aria-label="All games">‹</a>
+    <div class="title" id="title">Loading…</div>
+    <button class="pill" id="where" data-act="nav" data-to="more">…</button>
+  </div>
+</header>
+
+<main class="wrap" id="view"><p class="muted" style="padding:20px 0">Loading…</p></main>
+
+<nav class="tabs" aria-label="Sections">
+  <div class="wrap">
+    <a href="#now" data-tab="now"><span class="ic">◎</span>Now</a>
+    <a href="#areas" data-tab="areas"><span class="ic">⌖</span>Areas</a>
+    <a href="#lists" data-tab="lists"><span class="ic">☰</span>Lists</a>
+    <a href="#missables" data-tab="missables"><span class="ic">⚠</span>Missables</a>
+    <a href="#more" data-tab="more"><span class="ic">⋯</span>More</a>
+  </div>
+</nav>
+
+<dialog id="dlg"><div class="dh"><h3 id="dlg-title"></h3><button class="btn ghost" data-act="close">✕</button></div><div class="db" id="dlg-body"></div></dialog>
+<div class="toast" id="toast"></div>
+<script src="../app/game.js?v=20261229180632"></script>
+</body>
+</html>
