@@ -3,7 +3,7 @@
 'use strict';
 (() => {
   const STORE = 'companion:progress:';
-  const TIERS = ['Nudge', 'Area', 'Spot', 'Solution'];
+  const TIERS = ['Nudge', 'Area', 'Spot', 'Tutorial'];
   const VALUE = { 3: 'Major', 2: 'Useful', 1: 'Minor' };
   const DISC = { natural: 0, explore: 1, hidden: 2, obscure: 3 };
   const GROUP_LABELS = {
@@ -11,13 +11,16 @@
     triggers: 'Hidden triggers', gear: 'Gear & upgrades', warnings: 'Warnings',
   };
 
-  let G, FACTS = [], MAPS = { maps: [], landmarks: [] };
-  const M = {}, AREA = {}, ITEM = {}, TYPE = {}, FACT = {}, LM = {}, MAP = {}, GROUPS = {}, ORDER = {};
+  let G, FACTS = [], MAPS = { maps: [], landmarks: [] }, COL = null;
+  const M = {}, AREA = {}, ITEM = {}, TYPE = {}, FACT = {}, LM = {}, MAP = {}, GROUPS = {}, ORDER = {}, WORLD = {};
   let S, DONE = new Set(), storageOK = true, firstRun = false;
   const expanded = new Set();   // fact ids expanded (this session)
   const revealed = new Set();   // sections whose upcoming items are shown (this session)
   const unveiled = new Set();   // marked maps the player chose to show (this session)
   let listGroup = 'all', listStatus = 'open';
+  let areasView = 'list', worldSel = null;
+  const invOpen = new Set();     // inventory lines expanded (this session)
+  const invMsg = {};             // last message per inventory line
 
   const $ = id => document.getElementById(id);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
@@ -148,10 +151,10 @@
     const hints = Array.isArray(f.hints) ? f.hints : [];
     html += '<div class="hints">';
     for (let i = 0; i < tier && i < hints.length; i++) {
-      html += `<div class="hint t${i + 1}"><div class="tier">${i + 1} · ${TIERS[i]}</div>${hintHTML(hints[i])}${visualFor(f, i + 1)}</div>`;
+      html += `<div class="hint t${i + 1}"><div class="tier">${i + 1} · ${TIERS[i]}</div>${i === 3 ? tutorialHTML(f) : hintHTML(hints[i])}${visualFor(f, i + 1)}</div>`;
     }
     if (tier < Math.min(4, hints.length)) {
-      const label = tier === 0 ? 'Show a nudge' : tier === 3 ? 'Show the full solution' : 'Stronger hint';
+      const label = tier === 0 ? 'Show a nudge' : tier === 3 ? 'Show the tutorial' : 'Stronger hint';
       html += `<div class="row"><button class="btn" data-act="hint">${label} (${tier + 1}/4)</button>`;
       if (tier > 0) html += `<button class="btn ghost" data-act="unhint">Hide hints</button>`;
       html += '</div>';
@@ -173,15 +176,45 @@
   }
 
   function visualFor(f, tier) {
-    const v = f.visual;
-    if (!v || !v.map) return '';
-    if (tier === 2 && v.region) return mapFigure(v.map, { region: v.region });
-    if (tier === 3 && (v.pin || v.region)) {
-      let html = mapFigure(v.map, { pin: v.pin, region: v.pin ? null : v.region });
-      if (v.image) html += `<figure class="mapfig"><img src="${esc(v.image)}" alt="Screenshot" loading="lazy"></figure>`;
-      return html;
+    const v = f.visual || {};
+    let html = '';
+    if (tier === 2 && v.map && v.region) html += mapFigure(v.map, { region: v.region });
+    if (tier === 3) {
+      if (v.map && (v.pin || v.region)) html += mapFigure(v.map, { pin: v.pin, region: v.pin ? null : v.region });
+      if (f.media && f.media.spot) html += mediaHTML(f.media.spot, 'What it looks like');
     }
-    return '';
+    return html;
+  }
+
+  // ---------------------------------------------------------------- pictures, clips, tutorials
+  const fmtTime = sec => `${Math.floor(sec / 60)}:${String(Math.round(sec % 60)).padStart(2, '0')}`;
+  // Nothing is copied: pictures load from the page that published them (credited, linked);
+  // clips are YouTube embeds that play only start..end, and load only when tapped.
+  function mediaHTML(m, label) {
+    if (!m) return '';
+    const credit = m.page ? `<a href="${esc(m.page)}" target="_blank" rel="noopener noreferrer">${esc(m.credit || 'source')}</a>` : esc(m.credit || '');
+    if (m.youtube) {
+      const len = Math.max(1, (Number(m.end) || 0) - (Number(m.start) || 0));
+      return `<div class="media"><button class="vid" data-act="video" data-yt="${esc(m.youtube)}" data-start="${Number(m.start) || 0}" data-end="${Number(m.end) || 0}">`
+        + `<span class="play">▶</span><span>${esc(m.title || 'Play clip')}<br><small>${fmtTime(len)} clip</small></span></button>`
+        + `<div class="mcap">${label ? esc(label) + ' · ' : ''}Video: ${esc(m.credit || 'YouTube')}</div></div>`;
+    }
+    return `<figure class="media"><img src="${esc(m.src)}" alt="${esc(m.alt || '')}" loading="lazy" referrerpolicy="no-referrer" data-act="zoomimg" onerror="this.closest('figure').classList.add('broken')">`
+      + `<div class="broken-msg">This picture can't be shown here. <a href="${esc(m.page || m.src)}" target="_blank" rel="noopener noreferrer">View it on ${esc(m.credit || 'the source')}</a>.</div>`
+      + `<figcaption class="mcap">${label ? esc(label) + ' · ' : ''}Picture: ${credit}</figcaption></figure>`;
+  }
+  function tutorialHTML(f) {
+    const t = f.tutorial;
+    if (!t || !Array.isArray(t.steps) || !t.steps.length) {
+      return hintHTML((f.hints || [])[3] || '') + (f.video ? mediaHTML(f.video, 'Walkthrough') : '');
+    }
+    let h = '';
+    if (t.needs && t.needs.length) h += `<div class="needs"><b>Before you start:</b> ${t.needs.map(x => `<span class="b">${esc(x)}</span>`).join(' ')}</div>`;
+    if (f.video) h += mediaHTML(f.video, 'Whole quest');
+    h += `<ol class="steps">${t.steps.map(st => `<li>${hintHTML(st.text)}${mediaHTML(st.image)}${mediaHTML(st.video)}</li>`).join('')}</ol>`;
+    if (t.mistakes && t.mistakes.length) h += `<div class="tips"><b>Where people get stuck</b><ul>${t.mistakes.map(x => `<li>${hintHTML(x)}</li>`).join('')}</ul></div>`;
+    if (t.controls && t.controls.length) h += `<div class="tips"><b>Controls (HD)</b><ul>${t.controls.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>`;
+    return h;
   }
 
   function mapFigure(mapId, marks = {}, interactive = true) {
@@ -313,13 +346,16 @@
     const c = cur();
     const reached = (G.areas || []).filter(a => (mi(a.opens) ?? 0) <= c);
     const ahead = (G.areas || []).filter(a => (mi(a.opens) ?? 0) > c);
-    let html = '<h2>Can I safely leave?</h2><p class="muted small">Leaving an area is safe unless something there closes at the next milestone. Tap an area for its checklist.</p>';
+    const worlds = MAPS.worlds || [];
+    let html = worlds.length ? `<div class="chips"><button class="chip${areasView === 'list' ? ' on' : ''}" data-act="aview" data-v="list">List</button><button class="chip${areasView === 'map' ? ' on' : ''}" data-act="aview" data-v="map">World map</button></div>` : '';
+    if (areasView === 'map' && worlds.length) return html + renderWorldView();
+    html += '<h2>Can I safely leave?</h2><p class="muted small">Leaving an area is safe unless something there closes at the next milestone. Tap an area for its checklist.</p>';
     let lastGroup = null;
     html += '<div class="arealist">';
     for (const a of reached) {
       if (a.group && a.group !== lastGroup) { html += `<div class="grouphead">${esc(a.group)}</div>`; lastGroup = a.group; }
       const info = areaInfo(a);
-      html += `<a class="area" href="#area/${encodeURIComponent(a.id)}"><span class="dot ${info.level}"></span><div><div class="n">${esc(a.name)}</div><div class="s">${esc(info.short)}</div></div><span class="go">›</span></a>`;
+      html += `<a class="area" href="#area/${encodeURIComponent(a.id)}"><span class="dot ${info.level}"></span><div><div class="n">${esc(a.name)}</div><div class="s">${esc(info.short)}</div>${a.about ? `<div class="about">${esc(a.about)}</div>` : ''}</div><span class="go">›</span></a>`;
     }
     html += '</div>';
     if (ahead.length) {
@@ -330,11 +366,220 @@
     return html;
   }
 
+  // ---------------------------------------------------------------- world maps (drawn, no images)
+  function pillarColor(p) {
+    const t = `${p.label} ${p.area || ''}`.toLowerCase();
+    return /faron|green/.test(t) ? '#5fd38a' : /eldin|red/.test(t) ? '#ff6b57' : /lanayru|yellow/.test(t) ? '#ffd04d' : '#ffffff';
+  }
+  function worldSVG(wid, opts = {}) {
+    const w = WORLD[wid];
+    if (!w) return '';
+    const W = 1000, H = Math.round(W / (w.aspect || 1.6)), sky = w.style !== 'land', c = cur();
+    let svg = `<svg class="world" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(w.title)}">`
+      + (sky ? `<defs><linearGradient id="sky-${esc(wid)}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a78bd"/><stop offset="1" stop-color="#a3cdee"/></linearGradient></defs><rect width="${W}" height="${H}" fill="url(#sky-${esc(wid)})"/>`
+             : `<rect width="${W}" height="${H}" fill="#cbbb8e"/>`);
+    let labels = '';
+    for (const p of w.places || []) {
+      const x = p.x * W, y = p.y * H, r = Math.max(10, (p.r || 0.02) * W);
+      const a = p.area ? AREA[p.area] : null;
+      const reached = !a || (mi(a.opens) ?? 0) <= c;
+      const named = reached || S.s.future || revealed.has('areas');
+      const hl = opts.highlight && p.area === opts.highlight;
+      let shape;
+      if (p.kind === 'cloud') shape = `<ellipse cx="${x}" cy="${y}" rx="${r * 1.4}" ry="${r}" fill="#eef2f6" opacity=".9"/>`;
+      else if (p.kind === 'pillar') shape = `<rect x="${x - 7}" y="${y - r * 2}" width="14" height="${r * 2}" fill="${pillarColor(p)}" opacity=".85"/><circle cx="${x}" cy="${y}" r="10" fill="${pillarColor(p)}"/>`;
+      else if (p.kind === 'town') shape = `<circle cx="${x}" cy="${y}" r="${r}" fill="#8fbf6a" stroke="#f4e3a1" stroke-width="6"/>`;
+      else if (p.kind === 'dungeon') shape = `<rect x="${x - r * 0.75}" y="${y - r * 0.75}" width="${r * 1.5}" height="${r * 1.5}" rx="5" fill="#6b5a4a" stroke="#f4e3a1" stroke-width="3"/>`;
+      else if (p.kind === 'region') shape = `<circle cx="${x}" cy="${y}" r="${r}" fill="${sky ? '#ffffff' : '#6f9a4f'}" opacity=".4"/>`;
+      else shape = `<circle cx="${x}" cy="${y}" r="${r}" fill="${sky ? '#7fae5c' : '#8a9a5b'}" stroke="#40592f" stroke-width="2"/>`;
+      if (!reached) shape = `<g opacity=".35">${shape}</g>`;
+      let extra = '';
+      if (hl) extra += `<circle cx="${x}" cy="${y}" r="${r + 18}" fill="none" stroke="#ee7a72" stroke-width="7"/>`;
+      if (opts.status && a && reached) {
+        const lv = areaInfo(a).level;
+        extra += `<circle cx="${x + r * 0.8}" cy="${y - r * 0.8}" r="10" style="fill:var(--${lv === 'grey' ? 'muted' : lv})" stroke="#000" stroke-opacity=".5" stroke-width="2"/>`;
+      }
+      const g = shape + extra;
+      svg += a && opts.links ? `<a href="#area/${encodeURIComponent(a.id)}">${g}</a>` : g;
+      if (named) labels += `<text x="${x}" y="${y + r + 36}" text-anchor="middle" font-size="${hl ? 40 : 33}" font-weight="${hl ? 700 : 600}" fill="#fff" stroke="#0b1a26" stroke-width="7" paint-order="stroke" font-family="sans-serif">${esc(p.label)}</text>`;
+    }
+    if (opts.at) svg += `<circle cx="${opts.at.x * W}" cy="${opts.at.y * H}" r="26" fill="none" stroke="#ee7a72" stroke-width="7"/>`;
+    return svg + labels + '</svg>';
+  }
+  function locatorHTML(a) {
+    const loc = a.locator;
+    if (!loc) return '';
+    if (loc.world && WORLD[loc.world]) {
+      const inWorld = (WORLD[loc.world].places || []).some(p => p.area === a.id);
+      return `<div class="worldwrap mini">${worldSVG(loc.world, inWorld ? { highlight: a.id } : { at: loc })}</div><p class="muted small" style="margin:4px 0 0">Where it is: ${esc(WORLD[loc.world].title)}</p>`;
+    }
+    if (loc.landmark && LM[loc.landmark]) {
+      const l = LM[loc.landmark];
+      return mapFigure(loc.map || l.map, { landmarks: [l], labels: true });
+    }
+    return '';
+  }
+  function renderWorldView() {
+    const worlds = MAPS.worlds || [];
+    if (!worldSel || !WORLD[worldSel]) worldSel = worlds[0].id;
+    let html = `<div class="chips" style="padding-top:4px">${worlds.map(w => `<button class="chip${w.id === worldSel ? ' on' : ''}" data-act="world" data-w="${esc(w.id)}">${esc(w.title)}</button>`).join('')}</div>`;
+    html += `<div class="worldwrap">${worldSVG(worldSel, { links: true, status: true })}</div>`;
+    html += `<p class="muted small"><span class="dot red inline"></span> something here closes at the next milestone · <span class="dot amber inline"></span> missable later · <span class="dot grey inline"></span> things left, safe to come back · <span class="dot green inline"></span> nothing left for now. Faded places aren't reached yet. Tap a place for its checklist.</p>`;
+    const w = WORLD[worldSel];
+    if (w.source) html += `<p class="muted small">Drawn from positions: ${w.source.url ? `<a href="${esc(w.source.url)}" target="_blank" rel="noopener noreferrer">${esc(w.source.name || 'source')}</a>` : esc(w.source.name || '')}</p>`;
+    return html;
+  }
+
+  // ---------------------------------------------------------------- inventory
+  function memberState(m) {
+    if (m.item) {
+      const it = ITEM[m.item], ob = it ? mi(it.obtained) : null;
+      return { name: it ? it.name : titleCase(m.item), st: ob != null && ob <= cur() ? 'have' : 'later', weight: 1, item: true, opens: it && it.obtained };
+    }
+    const f = FACT[m.fact];
+    if (!f) return null;
+    const st = status(f);
+    return { f, name: f.name, st: st === 'done' ? 'have' : st === 'open' ? 'open' : st === 'future' ? 'later' : 'lost', weight: m.weight || 1, group: f.group, opens: f.window && f.window.opens };
+  }
+  function lineStats(line) {
+    const ms = (line.members || []).map(memberState).filter(Boolean);
+    const rank = { have: 0, open: 1, later: 2, lost: 3 }, byGroup = new Map(), units = [];
+    for (const m of ms) {
+      if (!m.group) { units.push(m); continue; }          // a choice group counts once, at its best state
+      const prev = byGroup.get(m.group);
+      if (!prev) { byGroup.set(m.group, m); units.push(m); }
+      else if (rank[m.st] < rank[prev.st]) { units[units.indexOf(prev)] = m; byGroup.set(m.group, m); }
+    }
+    const sum = sts => units.filter(u => sts.includes(u.st)).reduce((a, u) => a + u.weight, 0);
+    return { ms, have: sum(['have']), open: sum(['open']), later: sum(['later']), lost: sum(['lost']), total: sum(['have', 'open', 'later', 'lost']) };
+  }
+  function findLine(label) {
+    for (const s of (COL && COL.sections) || []) for (const l of s.lines) if (l.label === label) return l;
+    return null;
+  }
+  function renderInventory() {
+    if (!COL) return '<p class="empty">No inventory list for this game yet.</p>';
+    let html = '';
+    const h = COL.hearts;
+    if (h) {
+      const hc = findLine(h.containers), hp = findLine(h.pieces);
+      if (hc && hp) {
+        const a = lineStats(hc), b = lineStats(hp), per = h.perHeart || 4;
+        const now = h.base + a.have + Math.floor(b.have / per), extra = b.have % per;
+        const full = h.base + a.total + Math.floor(b.total / per);
+        html += `<div class="card"><div class="eyebrow">Hearts</div><div class="big">${now}${extra ? ` <span class="muted small">+ ${extra}/${per} of a heart</span>` : ''} <span class="muted small">of ${full} at most</span></div>
+          <p class="muted small">${a.open || b.open ? `Available now and not ticked: ${a.open ? `${a.open} Heart Container${a.open > 1 ? 's' : ''}` : ''}${a.open && b.open ? ', ' : ''}${b.open ? `${b.open} Piece${b.open > 1 ? 's' : ''} of Heart` : ''}.` : 'Nothing heart-related is waiting for you right now.'}</p>
+          <div class="row count"><label>I have <input type="number" inputmode="numeric" min="${h.base}" max="${full}" value="${now}" id="hearts-n"> hearts</label>
+          <label>and <input type="number" inputmode="numeric" min="0" max="${per - 1}" value="${extra}" id="hearts-p"> pieces</label>
+          <button class="btn" data-act="hearts">Apply</button></div>
+          <p class="muted small" style="margin:6px 0 0">As on your heart meter: full hearts, plus the pieces in the part-filled one.</p>
+          ${invMsg.hearts ? `<p class="notice" style="margin-top:8px">${esc(invMsg.hearts)}</p>` : ''}</div>`;
+      }
+    }
+    html += `<p class="muted small">What a full inventory looks like, and where you stand. Things later in the game are greyed out by name only. Tap a line for its entries.</p>`;
+    COL.sections.forEach((sec, si) => {
+      html += `<h2>${esc(sec.title)}</h2>`;
+      sec.lines.forEach((line, li) => { html += invLine(line, `${si}-${li}`); });
+    });
+    return html;
+  }
+  function invLine(line, key) {
+    const st = lineStats(line), open = invOpen.has(key);
+    const pct = v => (st.total ? (100 * v / st.total) : 0).toFixed(1);
+    const bits = [];
+    if (st.open) bits.push(`<span class="amberText">${st.open} available now</span>`);
+    if (st.later) bits.push(`${st.later} later`);
+    if (st.lost) bits.push(`${st.lost} missed`);
+    let html = `<div class="invline${open ? ' open' : ''}"><button class="invhead" data-act="invline" data-key="${key}">
+      <span class="n">${esc(line.label)}</span><span class="frac">${st.have}<span class="muted"> / ${st.total}</span></span>
+      <span class="bar"><i style="width:${pct(st.have)}%"></i><i class="o" style="width:${pct(st.open)}%"></i></span>
+      <span class="s">${bits.join(' · ') || (st.have === st.total ? 'Complete' : '')}</span></button>`;
+    if (!open) return html + '</div>';
+    html += '<div class="invbody">';
+    if (line.note) html += `<p class="muted small">${esc(line.note)}</p>`;
+    if (line.chain) {
+      html += `<div class="chain">${st.ms.map(m => `<span class="step s-${m.st}">${m.st === 'have' ? '✓ ' : ''}${esc(m.name)}</span>`).join('<span class="arrow">→</span>')}</div>`;
+    }
+    if (line.count) {
+      html += `<div class="row count"><label>I have <input type="number" inputmode="numeric" min="0" max="${st.total}" value="${st.have}" id="cnt-${key}"></label><button class="btn" data-act="invcount" data-key="${key}">Apply</button></div>`;
+    }
+    if (invMsg[key]) html += `<p class="notice" style="margin-top:6px">${esc(invMsg[key])}</p>`;
+    const facts = st.ms.filter(m => m.f);
+    const openF = facts.filter(m => m.st === 'open'), haveF = facts.filter(m => m.st === 'have');
+    html += openF.map(m => card(m.f)).join('') + haveF.map(m => card(m.f)).join('');
+    const later = st.ms.filter(m => m.st === 'later'), lost = st.ms.filter(m => m.st === 'lost');
+    if (later.length) html += `<p class="muted small">Later: ${later.map(m => `${esc(m.name)}${m.opens ? ` <span class="muted">(${esc(mlabel(m.opens))})</span>` : ''}`).join(', ')}</p>`;
+    if (lost.length) html += `<p class="muted small">Missed or ruled out: ${lost.map(m => esc(m.name)).join(', ')}</p>`;
+    if (!line.chain && st.ms.some(m => m.item && m.st === 'have')) html += `<p class="muted small">Have: ${st.ms.filter(m => m.item && m.st === 'have').map(m => esc(m.name)).join(', ')}</p>`;
+    return html + '</div></div>';
+  }
+  function lineByKey(key) {
+    const [si, li] = key.split('-').map(Number);
+    return COL && COL.sections[si] && COL.sections[si].lines[li];
+  }
+  function applyCount(key, n) {
+    const line = lineByKey(key);
+    if (!line || !Number.isFinite(n) || n < 0) return;
+    const st = lineStats(line), avail = st.have + st.open;
+    const tickAll = () => {
+      let ambiguous = 0;
+      for (const m of st.ms) {
+        if (m.st !== 'open' || !m.f) continue;
+        if (m.group) { ambiguous++; continue; }        // which ending? the player has to pick
+        if (!DONE.has(m.f.id)) S.d.push(m.f.id);
+      }
+      save();
+      return ambiguous;
+    };
+    let msg;
+    if (n > avail) {
+      const amb = tickAll();
+      msg = `That's more than the ${avail} available up to your milestone, so everything available is ticked. Are you further along? You can change your milestone under More.${amb ? ' Tick the ending you did on the choice quests below.' : ''}`;
+    } else if (n === avail) {
+      const amb = tickAll();
+      msg = amb ? 'Ticked. For the choice quests below, tick the ending you did.' : 'All ticked.';
+    } else if (n === st.have) msg = 'That already matches what\'s ticked.';
+    else if (n < st.have) msg = `You've ticked ${st.have}. Untick the ones you haven't got below.`;
+    else msg = `Tick ${n - st.have} more of the ones below. Not sure which? Open a card and tap "Show a nudge": it describes the thing without saying where.`;
+    invMsg[key] = msg;
+    keepScrollRender();
+  }
+  // "I have N hearts and P pieces" -> Heart Containers + Pieces of Heart. Containers come from bosses,
+  // so every one available by the player's milestone is assumed had; the rest of the meter is pieces.
+  function applyHearts(hearts, pieces) {
+    const h = COL.hearts, hc = findLine(h.containers), hp = findLine(h.pieces);
+    if (!hc || !hp || !Number.isFinite(hearts) || !Number.isFinite(pieces)) return;
+    const per = h.perHeart || 4, cs = lineStats(hc);
+    const containers = cs.have + cs.open;
+    const total = (hearts - h.base - containers) * per + pieces;
+    if (total < 0) {
+      invMsg.hearts = `That's fewer than the ${h.base} you start with plus the ${containers} Heart Container${containers === 1 ? '' : 's'} from bosses up to your milestone. Check the numbers, or your milestone under More.`;
+      return keepScrollRender();
+    }
+    for (const m of cs.ms) if (m.f && m.st === 'open' && !DONE.has(m.f.id)) S.d.push(m.f.id);
+    save();
+    const ps = lineStats(hp);
+    const key = Object.keys(lineKeys()).find(k => lineByKey(k) === hp);
+    invOpen.add(key);
+    invMsg.hearts = `That's ${containers} Heart Container${containers === 1 ? '' : 's'} (ticked) and ${total} Piece${total === 1 ? '' : 's'} of Heart.`;
+    if (key) applyCount(key, total);
+    else keepScrollRender();
+  }
+  function lineKeys() {
+    const out = {};
+    ((COL && COL.sections) || []).forEach((s, si) => s.lines.forEach((l, li) => { out[`${si}-${li}`] = l; }));
+    return out;
+  }
+  function keepScrollRender() { const y = scrollY; render(); scrollTo(0, y); }
+
   function renderArea(id) {
     const a = AREA[id];
     if (!a) return '<p class="empty">Unknown area.</p>';
     const c = cur(), info = areaInfo(a);
     let html = `<p style="margin-top:14px"><a href="#areas">‹ All areas</a></p><h2 style="font-size:1.3rem;margin-top:6px">${esc(a.name)}</h2>`;
+    if (a.about || a.getThere || a.locator) {
+      html += `<div class="card small">${a.about ? `<p>${esc(a.about)}</p>` : ''}${a.getThere ? `<p style="margin:0"><b>Getting there:</b> ${esc(a.getThere)}</p>` : ''}${locatorHTML(a)}</div>`;
+    }
     html += `<div class="card ${info.level === 'grey' ? '' : info.level}"><div class="eyebrow">Can I safely leave?</div><p style="margin:0">${esc(info.verdict)}</p></div>`;
     const changes = (a.changes || []).filter(ch => mi(ch.at) != null);
     for (const ch of changes.filter(ch => mi(ch.at) <= c)) {
@@ -525,7 +770,7 @@
     if (!l) return toast('No map entry for that place yet');
     showMap(l.map, { landmarks: [l], labels: true });
     $('dlg-title').textContent = l.name;
-    $('dlg-body').insertAdjacentHTML('beforeend', `<p>${l.look ? esc(l.look) : ''}</p><p class="muted small">${l.inGame ? 'This name appears on the in-game map.' : 'This name is ours, not the game\'s.'}</p>`);
+    $('dlg-body').insertAdjacentHTML('beforeend', `${l.image ? mediaHTML(l.image, 'What it looks like') : ''}<p>${l.look ? esc(l.look) : ''}</p><p class="muted small">${l.inGame ? 'This name appears on the in-game map.' : 'This name is ours, not the game\'s.'}</p>`);
   }
 
   function toast(msg) {
@@ -565,6 +810,19 @@
       case 'nav': location.hash = el.dataset.to; break;
       case 'lgroup': listGroup = el.dataset.g; render(); break;
       case 'lstatus': listStatus = el.dataset.s; render(); break;
+      case 'aview': areasView = el.dataset.v; render(); break;
+      case 'world': worldSel = el.dataset.w; render(); break;
+      case 'invline': invOpen.has(el.dataset.key) ? invOpen.delete(el.dataset.key) : invOpen.add(el.dataset.key); keepScrollRender(); break;
+      case 'hearts': applyHearts(parseInt($('hearts-n').value, 10), parseInt($('hearts-p').value, 10)); break;
+      case 'invcount': { const inp = $('cnt-' + el.dataset.key); applyCount(el.dataset.key, parseInt(inp && inp.value, 10)); break; }
+      case 'video': {
+        const id = el.dataset.yt;
+        if (!/^[A-Za-z0-9_-]{11}$/.test(id)) break;
+        const q = `start=${Number(el.dataset.start) || 0}&end=${Number(el.dataset.end) || 0}&autoplay=1&rel=0&playsinline=1`;
+        el.outerHTML = `<div class="vframe"><iframe src="https://www.youtube-nocookie.com/embed/${id}?${q}" title="Video clip" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe></div>`;
+        break;
+      }
+      case 'zoomimg': openDialog(el.alt || 'Picture', `<img src="${esc(el.currentSrc || el.src)}" alt="${esc(el.alt)}" referrerpolicy="no-referrer" style="width:100%;border-radius:10px">`); break;
       case 'export':
         openDialog('Export progress', `<p class="small">Copy this code and import it on another device or address.</p><textarea readonly id="xcode">${esc(b64e(JSON.stringify(S)))}</textarea><div class="row" style="margin-top:8px"><button class="btn primary" data-act="copy">Copy</button></div>`);
         break;
@@ -619,7 +877,7 @@
     const [tab, arg] = (location.hash.slice(1) || 'now').split('/');
     const views = {
       now: renderNow, areas: renderAreas, area: () => renderArea(decodeURIComponent(arg || '')),
-      lists: renderLists, missables: renderMissables, more: renderMore,
+      lists: renderLists, missables: renderMissables, more: renderMore, inventory: renderInventory,
     };
     $('view').innerHTML = (views[tab] || renderNow)();
     const active = tab === 'area' ? 'areas' : (views[tab] ? tab : 'now');
@@ -632,7 +890,8 @@
   fetch('data.json', { cache: 'no-cache' })
     .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
     .then(data => {
-      G = data.game; FACTS = data.facts || []; MAPS = data.maps || MAPS;
+      G = data.game; FACTS = data.facts || []; MAPS = data.maps || MAPS; COL = data.collection || null;
+      (MAPS.worlds || []).forEach(w => { WORLD[w.id] = w; });
       G.milestones.forEach((m, i) => { m.i = i; M[m.id] = m; });
       (G.areas || []).forEach(a => { AREA[a.id] = a; });
       (G.items || []).forEach(x => { ITEM[x.id] = x; });

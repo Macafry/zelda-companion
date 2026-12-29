@@ -65,10 +65,10 @@ nav.tabs {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 6; background: var(--panel);
   border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom);
 }
-nav.tabs .wrap { display: grid; grid-template-columns: repeat(5, 1fr); height: var(--nav-h); padding: 0; }
+nav.tabs .wrap { display: grid; grid-template-columns: repeat(6, 1fr); height: var(--nav-h); padding: 0; }
 nav.tabs a {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
-  text-decoration: none; color: var(--muted); font-size: .72rem;
+  text-decoration: none; color: var(--muted); font-size: .66rem;
 }
 nav.tabs a .ic { font-size: 1.25rem; line-height: 1; }
 nav.tabs a.on { color: var(--text); }
@@ -227,3 +227,52 @@ textarea { min-height: 90px; font-family: ui-monospace, Menlo, monospace; font-s
 .hero { padding: 34px 0 6px; }
 .hero h1 { font-size: 1.6rem; }
 
+
+/* pictures and clips (loaded from their source; nothing copied) */
+.media { margin: 10px 0 4px; }
+.media img { display: block; width: 100%; border-radius: 10px; background: #000; cursor: zoom-in; }
+.media .broken-msg { display: none; font-size: .85rem; padding: 10px 12px; background: var(--panel); border: 1px dashed var(--line); border-radius: 10px; }
+.media.broken img { display: none; }
+.media.broken .broken-msg { display: block; }
+.mcap { font-size: .75rem; color: var(--muted); margin-top: 4px; }
+.mcap a { color: var(--muted); }
+.vid { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; border: 1px solid var(--line); background: #000; color: #fff; border-radius: 10px; padding: 14px; cursor: pointer; }
+.vid .play { width: 40px; height: 40px; flex: none; border-radius: 50%; background: #e33; display: grid; place-items: center; font-size: 1rem; }
+.vid small { opacity: .7; }
+.vframe { position: relative; padding-top: 56.25%; border-radius: 10px; overflow: hidden; background: #000; margin: 10px 0 4px; }
+.vframe iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+
+/* tutorials */
+.needs { font-size: .9rem; margin: 2px 0 8px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+ol.steps { padding-left: 22px; margin: 8px 0; }
+ol.steps > li { margin: 0 0 14px; padding-left: 2px; }
+ol.steps > li::marker { color: var(--gold); font-weight: 700; }
+.tips { font-size: .9rem; border-left: 3px solid var(--gold); padding: 4px 10px; margin: 10px 0; }
+.tips ul { margin: 4px 0 0; padding-left: 18px; }
+
+/* areas: what the place is, and world maps */
+.area .about { color: var(--muted); font-size: .8rem; margin-top: 2px; }
+.worldwrap { border-radius: 12px; overflow: hidden; border: 1px solid var(--line); margin: 8px 0; }
+.worldwrap svg { display: block; width: 100%; height: auto; }
+.worldwrap.mini { margin: 10px 0 0; }
+.dot.inline { display: inline-block; width: 9px; height: 9px; border-radius: 50%; vertical-align: middle; margin: 0 2px; }
+
+/* inventory */
+.invline { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); margin: 8px 0; overflow: hidden; }
+.invhead { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; width: 100%; background: none; border: 0; padding: 12px 14px; text-align: left; cursor: pointer; }
+.invhead .n { font-weight: 620; }
+.invhead .frac { font-weight: 700; }
+.invhead .bar { grid-column: 1 / -1; height: 6px; border-radius: 3px; background: var(--panel2); display: flex; overflow: hidden; }
+.invhead .bar i { display: block; height: 100%; background: var(--green); }
+.invhead .bar i.o { background: var(--amber); opacity: .7; }
+.invhead .s { grid-column: 1 / -1; font-size: .8rem; color: var(--muted); }
+.amberText { color: var(--amber); }
+.invbody { border-top: 1px solid var(--line); padding: 10px 12px; }
+.invbody .count { margin: 4px 0 8px; }
+.invbody .count input { width: 80px; display: inline-block; margin-left: 6px; }
+.chain { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0 8px; font-size: .85rem; }
+.chain .step { border: 1px solid var(--line); border-radius: 8px; padding: 3px 8px; }
+.chain .s-have { background: var(--green-bg); color: var(--green); border-color: transparent; }
+.chain .s-open { background: var(--amber-bg); color: var(--amber); border-color: transparent; }
+.chain .s-later, .chain .s-lost { opacity: .5; }
+.chain .arrow { color: var(--muted); }
