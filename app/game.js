@@ -13,7 +13,7 @@
 
   let G, FACTS = [], MAPS = { maps: [], landmarks: [] }, COL = null;
   const M = {}, AREA = {}, ITEM = {}, TYPE = {}, FACT = {}, LM = {}, MAP = {}, GROUPS = {}, ORDER = {}, WORLD = {};
-  let S, DONE = new Set(), storageOK = true, firstRun = false;
+  let S, DONE = new Set(), STEPS = new Set(), storageOK = true, firstRun = false;
   const expanded = new Set();   // fact ids expanded (this session)
   const revealed = new Set();   // sections whose upcoming items are shown (this session)
   const unveiled = new Set();   // marked maps the player chose to show (this session)
@@ -27,16 +27,43 @@
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const titleCase = s => String(s).replace(/[-_]/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 
+  // ---------------------------------------------------------------- story steps
+  // Progress is the set of story steps done, not a position on a line, so non-linear games work and the
+  // app never picks a route. Each step needs other steps first (default: the one listed before it).
+  const list = x => (x == null ? [] : Array.isArray(x) ? x : [x]);
+  const has = id => STEPS.has(id);
+  const allDone = ids => list(ids).every(has);
+  const anyDone = ids => list(ids).some(has);
+  const needsOf = m => m.needs;
+  function withNeeds(ids) {                       // the steps and everything they depend on
+    const out = new Set(), walk = id => { if (M[id] && !out.has(id)) { out.add(id); needsOf(M[id]).forEach(walk); } };
+    ids.forEach(walk);
+    return out;
+  }
+  function withDependents(id) {                   // the step and everything that depends on it
+    const out = new Set([id]);
+    for (const m of G.milestones) if (needsOf(m).some(n => out.has(n))) out.add(m.id);
+    return out;
+  }
+  const ordered = set => G.milestones.filter(m => set.has(m.id)).map(m => m.id);
+  const nextSteps = () => G.milestones.filter(m => !has(m.id) && needsOf(m).every(has));
+  const frontier = () => G.milestones.filter(m => has(m.id) && !G.milestones.some(o => has(o.id) && needsOf(o).includes(m.id)));
+  const aliasOf = id => (G.stepAliases && G.stepAliases[id]) || [id];   // renamed or split steps
+  const names = ids => list(ids).map(mlabel).join(' + ');
+
   // ---------------------------------------------------------------- state
   function defaultState() {
-    return { v: 1, m: G.milestones[0].id, d: [], h: {}, s: { future: false, markers: false } };
+    return { v: 2, st: [G.milestones[0].id], d: [], h: {}, s: { future: false, markers: false } };
   }
   function cleanState(s) {
     const base = defaultState();
     if (!s || typeof s !== 'object') return base;
+    // v1 stored one position ("m"); it becomes that step plus everything before it.
+    const ids = Array.isArray(s.st) ? s.st : (s.m ? [s.m] : base.st);
+    const steps = ordered(withNeeds(ids.flatMap(aliasOf)));
     return {
-      v: 1,
-      m: M[s.m] ? s.m : base.m,
+      v: 2,
+      st: steps.length ? steps : base.st,
       d: Array.isArray(s.d) ? s.d.filter(x => typeof x === 'string') : [],
       h: s.h && typeof s.h === 'object' ? s.h : {},
       s: Object.assign(base.s, s.s && typeof s.s === 'object' ? s.s : {}),
@@ -49,18 +76,23 @@
       return raw ? cleanState(JSON.parse(raw)) : null;
     } catch (e) { storageOK = false; return null; }
   }
+  function sync() { DONE = new Set(S.d); STEPS = new Set(S.st); }
   function save() {
-    DONE = new Set(S.d);
+    sync();
     try { localStorage.setItem(STORE + G.slug, JSON.stringify(S)); }
     catch (e) { storageOK = false; toast('This browser is not saving progress'); }
   }
 
   // ---------------------------------------------------------------- facts
-  const cur = () => M[S.m].i;
   const mi = id => (id && M[id]) ? M[id].i : null;
   const mlabel = id => (M[id] ? M[id].label : id);
-  const opensAt = f => mi(f.window && f.window.opens) ?? 0;
-  const closesAt = f => { const c = mi(f.window && f.window.closes); return c == null ? Infinity : c; };
+  const opensOf = f => list(f.window && f.window.opens);
+  const closesOf = f => list(f.window && f.window.closes);
+  const opensAt = f => Math.max(0, ...opensOf(f).map(id => mi(id) ?? 0));
+  const closesAt = f => Math.min(Infinity, ...closesOf(f).map(id => mi(id) ?? Infinity));
+  const closingNext = f => closesOf(f).some(id => nextSteps().some(m => m.id === id));
+  // Other entries this one depends on (e.g. a chest needs its cube) that aren't ticked yet.
+  const waitingOn = f => (f.requires || []).filter(r => FACT[r] && !DONE.has(r));
   const groupOf = f => (TYPE[f.type] && TYPE[f.type].group) || 'other';
   const nameOf = id => (ITEM[id] ? ITEM[id].name : FACT[id] ? FACT[id].name : titleCase(id));
   const groupLabel = g => (G.groups && G.groups[g]) || GROUP_LABELS[g] || titleCase(g);
@@ -69,9 +101,8 @@
   function status(f) {
     if (DONE.has(f.id)) return 'done';
     if (f.group && (GROUPS[f.group] || []).some(o => o.id !== f.id && DONE.has(o.id))) return 'locked';
-    const c = cur();
-    if (c >= closesAt(f)) return 'missed';
-    if (opensAt(f) > c) return 'future';
+    if (anyDone(closesOf(f))) return 'missed';
+    if (!allDone(opensOf(f))) return 'future';
     return 'open';
   }
   function sortFacts(list) {
@@ -101,9 +132,10 @@
     if (f.discover === 'obscure') out.push(badge('Hard to find alone', 'amber'));
     else if (f.discover === 'hidden') out.push(badge('Easy to miss', 'amber'));
     if (f.confidence !== 'confirmed') out.push(badge('Unverified', 'amber'));
-    if (st === 'future') out.push(badge('Opens: ' + mlabel(f.window.opens)));
-    if (st === 'open' && closesAt(f) !== Infinity)
-      out.push(badge('Gone at: ' + mlabel(f.window.closes), closesAt(f) === cur() + 1 ? 'red' : 'amber'));
+    if (st === 'future') out.push(badge('Opens: ' + names(opensOf(f))));
+    if (st === 'open' && closesOf(f).length)
+      out.push(badge('Gone at: ' + names(closesOf(f)), closingNext(f) ? 'red' : 'amber'));
+    if (st === 'open' && waitingOn(f).length) out.push(badge('Needs first: ' + waitingOn(f).map(nameOf).join(', '), 'amber'));
     if (st === 'missed') out.push(badge('Missed', 'red'));
     if (st === 'locked') out.push(badge('Other choice taken'));
     return out.join('');
@@ -127,9 +159,9 @@
   }
 
   function windowText(f) {
-    const o = f.window && f.window.opens, c = f.window && f.window.closes;
-    const from = `Opens at: ${o ? esc(mlabel(o)) : 'the start'}`;
-    return c ? `${from}<br>Gone at: ${esc(mlabel(c))}` : `${from}<br>Never closes`;
+    const o = opensOf(f), c = closesOf(f);
+    const from = `Opens at: ${o.length ? esc(names(o)) : 'the start'}`;
+    return c.length ? `${from}<br>Gone at: ${esc(names(c))}` : `${from}<br>Never closes`;
   }
 
   function body(f) {
@@ -268,39 +300,47 @@
   }
 
   // ---------------------------------------------------------------- views
+  function stepLocks(m) { return sortFacts(FACTS.filter(f => status(f) === 'open' && closesOf(f).includes(m.id))); }
+  function stepCard(m, only) {
+    const lost = stepLocks(m);
+    const tone = m.pointOfNoReturn || lost.length ? 'red' : m.warning ? 'amber' : '';
+    let html = `<div class="card ${tone}"><h3>${esc(m.label)}</h3>`;
+    if (m.pointOfNoReturn) html += '<p class="small"><b>Point of no return.</b></p>';
+    if (m.warning) html += `<p class="small">${esc(m.warning)}</p>`;
+    html += lost.length
+      ? `<p class="small"><b>Doing this locks ${lost.length} thing${lost.length > 1 ? 's' : ''}</b>: ${lost.map(f => esc(f.name)).join(', ')}.</p>`
+      : '<p class="small muted">Doing this locks nothing you can get now.</p>';
+    if (m.prep) html += `<p class="small"><b>Be ready:</b> ${esc(m.prep)}</p>`;
+    if (m.check) html += `<details class="src"><summary>How to tell you've done it</summary><p>${esc(m.check)}</p></details>`;
+    html += `<div class="row" style="margin-top:8px"><button class="btn${only ? ' primary' : ''}" data-act="advance" data-to="${esc(m.id)}">I've done this</button></div>`;
+    return html + '</div>';
+  }
   function renderNow() {
-    const c = cur(), here = G.milestones[c], next = G.milestones[c + 1];
     const open = FACTS.filter(f => status(f) === 'open');
+    const next = nextSteps(), here = frontier();
     const shown = new Set();
-    const take = list => { const out = sortFacts(list.filter(f => !shown.has(f.id))); out.forEach(f => shown.add(f.id)); return out; };
+    const take = fs => { const out = sortFacts(fs.filter(f => !shown.has(f.id))); out.forEach(f => shown.add(f.id)); return out; };
 
-    const closingNext = take(open.filter(f => closesAt(f) === c + 1));
+    const urgent = take(open.filter(closingNext));
     const choices = take(open.filter(f => f.availability === 'choice'));
-    const closingLater = take(open.filter(f => closesAt(f) !== Infinity));
+    const closingLater = take(open.filter(f => closesOf(f).length));
     const easyMiss = take(open.filter(f => f.discover === 'hidden' || f.discover === 'obscure'));
     const gear = take(open.filter(f => groupOf(f) === 'gear' && (f.value || 0) >= 2));
 
     let html = '';
     if (!FACTS.length) html += `<div class="notice">Research is still in progress. There are no tracked entries yet.</div>`;
-    html += `<div class="card"><div class="eyebrow">You are here</div><div class="big">${esc(here.label)}</div>
-      ${here.check ? `<p class="muted small">${esc(here.check)}</p>` : ''}
-      <div class="row" style="margin-top:8px">
-        ${next ? `<button class="btn primary" data-act="advance">I've reached: ${esc(next.label)}</button>` : '<span class="muted">This is the last milestone.</span>'}
-        <button class="btn" data-act="nav" data-to="more">Change</button>
-      </div></div>`;
+    html += `<div class="card"><div class="eyebrow">Latest story progress</div>${here.map(m => `<div class="big">${esc(m.label)}</div>`).join('')}
+      <p class="muted small">${S.st.length} of ${G.milestones.length} story steps done.</p>
+      <button class="btn" data-act="nav" data-to="more">Change</button></div>`;
+    if (next.length) {
+      html += `<h2>${next.length > 1 ? 'You could do next' : 'Next up'} <span class="count">${next.length}</span></h2>`;
+      if (next.length > 1) html += '<p class="muted small">In any order. Pick whichever you like.</p>';
+      html += next.map(m => stepCard(m, next.length === 1)).join('');
+    } else html += '<div class="card green"><p style="margin:0">Every story step is done.</p></div>';
 
-    if (next) {
-      const ponr = next.pointOfNoReturn || next.warning;
-      if (ponr) html += `<div class="card red"><h3>${next.pointOfNoReturn ? 'Point of no return ahead' : 'Before you move on'}</h3><p>${esc(next.warning || 'Once you reach the next milestone, earlier content may not be reachable.')}</p></div>`;
-      html += closingNext.length
-        ? `<div class="card red"><h3>Advancing locks ${closingNext.length} thing${closingNext.length > 1 ? 's' : ''}</h3><p class="small">These are gone at the next milestone, <b>${esc(next.label)}</b>. They're listed below.</p></div>`
-        : `<div class="card green"><h3>Advancing locks nothing</h3><p class="small">Nothing you can get now is lost at the next milestone, <b>${esc(next.label)}</b>.</p></div>`;
-      if (next.prep) html += `<div class="card"><h3>Ready for what's next?</h3><p class="small">${esc(next.prep)}</p></div>`;
-    }
-
-    html += section('Gone at the next milestone', closingNext);
+    html += section('Gone if you take the next step', urgent, { intro: 'Get these first.' });
     html += section('Choices open now', choices, { intro: 'Mutually exclusive. Picking one rules out the others.' });
-    html += section('Missable later', closingLater, { intro: 'Not urgent yet, but these close at a later milestone.', limit: 5 });
+    html += section('Missable later', closingLater, { intro: 'Not urgent yet, but these close at a later step.', limit: 5 });
     html += section('Easy to miss, open now', easyMiss, { intro: 'Things you might not find just by exploring. Most valuable first.', limit: 5 });
     html += section('Gear worth getting now', gear, { limit: 5 });
 
@@ -316,24 +356,23 @@
   }
 
   function areaInfo(a) {
-    const c = cur();
     const facts = FACTS.filter(f => f.area === a.id);
     const open = facts.filter(f => status(f) === 'open');
-    const urgent = open.filter(f => closesAt(f) === c + 1);
-    const later = open.filter(f => closesAt(f) !== Infinity && closesAt(f) > c + 1);
+    const urgent = open.filter(closingNext);
+    const later = open.filter(f => closesOf(f).length && !closingNext(f));
     const unverified = open.filter(f => f.confidence !== 'confirmed').length;
-    const next = G.milestones[c + 1];
+    const many = n => (n > 1 ? 's' : '');
     let level, short, verdict;
     if (urgent.length) {
-      level = 'red'; short = `${urgent.length} gone after the next milestone`;
-      verdict = `Not yet. ${urgent.length} thing${urgent.length > 1 ? 's' : ''} here ${urgent.length > 1 ? 'are' : 'is'} gone at the next milestone${next ? ` (${next.label})` : ''}.`;
+      const by = [...new Set(urgent.flatMap(closesOf))].filter(id => nextSteps().some(m => m.id === id));
+      level = 'red'; short = `${urgent.length} at risk on the next step`;
+      verdict = `Not yet. ${urgent.length} thing${many(urgent.length)} here ${urgent.length > 1 ? 'are' : 'is'} gone once you do: ${by.map(mlabel).join(' or ')}.`;
     } else if (later.length) {
-      const soonest = Math.min(...later.map(closesAt));
       level = 'amber'; short = `${open.length} open · ${later.length} missable later`;
-      verdict = `Yes, for now. ${later.length} missable thing${later.length > 1 ? 's' : ''} here stay${later.length > 1 ? '' : 's'} available until the milestone "${G.milestones[soonest].label}".`;
+      verdict = `Yes, for now. ${later.length} thing${many(later.length)} here can be lost later, at: ${[...new Set(later.flatMap(closesOf))].map(mlabel).join(', ')}.`;
     } else if (open.length) {
       level = 'grey'; short = `${open.length} open · safe to come back`;
-      verdict = `Yes. ${open.length} thing${open.length > 1 ? 's' : ''} left here, and you can come back for all of them.`;
+      verdict = `Yes. ${open.length} thing${many(open.length)} left here, and you can come back for all of them.`;
     } else {
       level = 'green'; short = 'Nothing left here for now';
       verdict = "Yes. You've got everything available here for now.";
@@ -343,13 +382,12 @@
   }
 
   function renderAreas() {
-    const c = cur();
-    const reached = (G.areas || []).filter(a => (mi(a.opens) ?? 0) <= c);
-    const ahead = (G.areas || []).filter(a => (mi(a.opens) ?? 0) > c);
+    const reached = (G.areas || []).filter(a => allDone(a.opens));
+    const ahead = (G.areas || []).filter(a => !allDone(a.opens));
     const worlds = MAPS.worlds || [];
     let html = worlds.length ? `<div class="chips"><button class="chip${areasView === 'list' ? ' on' : ''}" data-act="aview" data-v="list">List</button><button class="chip${areasView === 'map' ? ' on' : ''}" data-act="aview" data-v="map">World map</button></div>` : '';
     if (areasView === 'map' && worlds.length) return html + renderWorldView();
-    html += '<h2>Can I safely leave?</h2><p class="muted small">Leaving an area is safe unless something there closes at the next milestone. Tap an area for its checklist.</p>';
+    html += '<h2>Can I safely leave?</h2><p class="muted small">Leaving an area is safe unless something there closes on a next step. Tap an area for its checklist.</p>';
     let lastGroup = null;
     html += '<div class="arealist">';
     for (const a of reached) {
@@ -360,7 +398,7 @@
     html += '</div>';
     if (ahead.length) {
       html += S.s.future || revealed.has('areas')
-        ? `<h2>Not reached yet <span class="count">${ahead.length}</span></h2><div class="arealist">${ahead.map(a => `<a class="area" href="#area/${encodeURIComponent(a.id)}"><span class="dot grey"></span><div><div class="n">${esc(a.name)}</div><div class="s">Opens at ${esc(mlabel(a.opens))}</div></div><span class="go">›</span></a>`).join('')}</div>`
+        ? `<h2>Not reached yet <span class="count">${ahead.length}</span></h2><div class="arealist">${ahead.map(a => `<a class="area" href="#area/${encodeURIComponent(a.id)}"><span class="dot grey"></span><div><div class="n">${esc(a.name)}</div><div class="s">Opens at ${esc(names(a.opens))}</div></div><span class="go">›</span></a>`).join('')}</div>`
         : `<p class="muted small" style="margin-top:16px">${ahead.length} more areas later in the game. <button class="link" data-act="reveal" data-key="areas">Show names</button></p>`;
     }
     return html;
@@ -374,7 +412,7 @@
   function worldSVG(wid, opts = {}) {
     const w = WORLD[wid];
     if (!w) return '';
-    const W = 1000, H = Math.round(W / (w.aspect || 1.6)), sky = w.style !== 'land', c = cur();
+    const W = 1000, H = Math.round(W / (w.aspect || 1.6)), sky = w.style !== 'land';
     let svg = `<svg class="world" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(w.title)}">`
       + (sky ? `<defs><linearGradient id="sky-${esc(wid)}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a78bd"/><stop offset="1" stop-color="#a3cdee"/></linearGradient></defs><rect width="${W}" height="${H}" fill="url(#sky-${esc(wid)})"/>`
              : `<rect width="${W}" height="${H}" fill="#cbbb8e"/>`);
@@ -382,7 +420,7 @@
     for (const p of w.places || []) {
       const x = p.x * W, y = p.y * H, r = Math.max(10, (p.r || 0.02) * W);
       const a = p.area ? AREA[p.area] : null;
-      const reached = !a || (mi(a.opens) ?? 0) <= c;
+      const reached = !a || allDone(a.opens);
       const named = reached || S.s.future || revealed.has('areas');
       const hl = opts.highlight && p.area === opts.highlight;
       let shape;
@@ -424,7 +462,7 @@
     if (!worldSel || !WORLD[worldSel]) worldSel = worlds[0].id;
     let html = `<div class="chips" style="padding-top:4px">${worlds.map(w => `<button class="chip${w.id === worldSel ? ' on' : ''}" data-act="world" data-w="${esc(w.id)}">${esc(w.title)}</button>`).join('')}</div>`;
     html += `<div class="worldwrap">${worldSVG(worldSel, { links: true, status: true })}</div>`;
-    html += `<p class="muted small"><span class="dot red inline"></span> something here closes at the next milestone · <span class="dot amber inline"></span> missable later · <span class="dot grey inline"></span> things left, safe to come back · <span class="dot green inline"></span> nothing left for now. Faded places aren't reached yet. Tap a place for its checklist.</p>`;
+    html += `<p class="muted small"><span class="dot red inline"></span> something here closes on a next step · <span class="dot amber inline"></span> missable later · <span class="dot grey inline"></span> things left, safe to come back · <span class="dot green inline"></span> nothing left for now. Faded places aren't reached yet. Tap a place for its checklist.</p>`;
     const w = WORLD[worldSel];
     if (w.source) html += `<p class="muted small">Drawn from positions: ${w.source.url ? `<a href="${esc(w.source.url)}" target="_blank" rel="noopener noreferrer">${esc(w.source.name || 'source')}</a>` : esc(w.source.name || '')}</p>`;
     return html;
@@ -433,8 +471,8 @@
   // ---------------------------------------------------------------- inventory
   function memberState(m) {
     if (m.item) {
-      const it = ITEM[m.item], ob = it ? mi(it.obtained) : null;
-      return { name: it ? it.name : titleCase(m.item), st: ob != null && ob <= cur() ? 'have' : 'later', weight: 1, item: true, opens: it && it.obtained };
+      const it = ITEM[m.item];
+      return { name: it ? it.name : titleCase(m.item), st: it && list(it.obtained).length && allDone(it.obtained) ? 'have' : 'later', weight: 1, item: true, opens: it && it.obtained };
     }
     const f = FACT[m.fact];
     if (!f) return null;
@@ -508,7 +546,7 @@
     const openF = facts.filter(m => m.st === 'open'), haveF = facts.filter(m => m.st === 'have');
     html += openF.map(m => card(m.f)).join('') + haveF.map(m => card(m.f)).join('');
     const later = st.ms.filter(m => m.st === 'later'), lost = st.ms.filter(m => m.st === 'lost');
-    if (later.length) html += `<p class="muted small">Later: ${later.map(m => `${esc(m.name)}${m.opens ? ` <span class="muted">(${esc(mlabel(m.opens))})</span>` : ''}`).join(', ')}</p>`;
+    if (later.length) html += `<p class="muted small">Later: ${later.map(m => `${esc(m.name)}${m.opens ? ` <span class="muted">(${esc(names(m.opens))})</span>` : ''}`).join(', ')}</p>`;
     if (lost.length) html += `<p class="muted small">Missed or ruled out: ${lost.map(m => esc(m.name)).join(', ')}</p>`;
     if (!line.chain && st.ms.some(m => m.item && m.st === 'have')) html += `<p class="muted small">Have: ${st.ms.filter(m => m.item && m.st === 'have').map(m => esc(m.name)).join(', ')}</p>`;
     return html + '</div></div>';
@@ -534,7 +572,7 @@
     let msg;
     if (n > avail) {
       const amb = tickAll();
-      msg = `That's more than the ${avail} available up to your milestone, so everything available is ticked. Are you further along? You can change your milestone under More.${amb ? ' Tick the ending you did on the choice quests below.' : ''}`;
+      msg = `That's more than the ${avail} available at this point in your story progress, so everything available is ticked. Are you further along? You can change your story progress under More.${amb ? ' Tick the ending you did on the choice quests below.' : ''}`;
     } else if (n === avail) {
       const amb = tickAll();
       msg = amb ? 'Ticked. For the choice quests below, tick the ending you did.' : 'All ticked.';
@@ -545,7 +583,7 @@
     keepScrollRender();
   }
   // "I have N hearts and P pieces" -> Heart Containers + Pieces of Heart. Containers come from bosses,
-  // so every one available by the player's milestone is assumed had; the rest of the meter is pieces.
+  // so every one available at the player's progress is assumed had; the rest of the meter is pieces.
   function applyHearts(hearts, pieces) {
     const h = COL.hearts, hc = findLine(h.containers), hp = findLine(h.pieces);
     if (!hc || !hp || !Number.isFinite(hearts) || !Number.isFinite(pieces)) return;
@@ -553,7 +591,7 @@
     const containers = cs.have + cs.open;
     const total = (hearts - h.base - containers) * per + pieces;
     if (total < 0) {
-      invMsg.hearts = `That's fewer than the ${h.base} you start with plus the ${containers} Heart Container${containers === 1 ? '' : 's'} from bosses up to your milestone. Check the numbers, or your milestone under More.`;
+      invMsg.hearts = `That's fewer than the ${h.base} you start with plus the ${containers} Heart Container${containers === 1 ? '' : 's'} from bosses at this point in your story progress. Check the numbers, or your story progress under More.`;
       return keepScrollRender();
     }
     for (const m of cs.ms) if (m.f && m.st === 'open' && !DONE.has(m.f.id)) S.d.push(m.f.id);
@@ -575,17 +613,17 @@
   function renderArea(id) {
     const a = AREA[id];
     if (!a) return '<p class="empty">Unknown area.</p>';
-    const c = cur(), info = areaInfo(a);
+    const info = areaInfo(a);
     let html = `<p style="margin-top:14px"><a href="#areas">‹ All areas</a></p><h2 style="font-size:1.3rem;margin-top:6px">${esc(a.name)}</h2>`;
     if (a.about || a.getThere || a.locator) {
       html += `<div class="card small">${a.about ? `<p>${esc(a.about)}</p>` : ''}${a.getThere ? `<p style="margin:0"><b>Getting there:</b> ${esc(a.getThere)}</p>` : ''}${locatorHTML(a)}</div>`;
     }
     html += `<div class="card ${info.level === 'grey' ? '' : info.level}"><div class="eyebrow">Can I safely leave?</div><p style="margin:0">${esc(info.verdict)}</p></div>`;
     const changes = (a.changes || []).filter(ch => mi(ch.at) != null);
-    for (const ch of changes.filter(ch => mi(ch.at) <= c)) {
+    for (const ch of changes.filter(ch => has(ch.at))) {
       html += `<div class="card small"><b>Changed at ${esc(mlabel(ch.at))}:</b> ${esc(ch.note)}</div>`;
     }
-    const upcoming = changes.filter(ch => mi(ch.at) > c);
+    const upcoming = changes.filter(ch => !has(ch.at));
     if (upcoming.length) {
       html += S.s.future || revealed.has('chg-' + id)
         ? upcoming.map(ch => `<div class="card amber small"><b>Changes at ${esc(mlabel(ch.at))}:</b> ${esc(ch.note)}</div>`).join('')
@@ -595,7 +633,7 @@
     if (maps.length) {
       html += `<div class="row" style="margin:6px 0">${maps.map(mid => `<button class="btn" data-act="mapall" data-map="${esc(mid)}">Map: ${esc(MAP[mid].title)}</button>`).join('')}</div>`;
     }
-    html += section('Gone at the next milestone', sortFacts(info.urgent));
+    html += section('Gone if you take the next step', sortFacts(info.urgent));
     html += section('Open now', sortFacts(info.open.filter(f => !info.urgent.includes(f))), { always: true, empty: 'Nothing open here right now.' });
     html += futureSection('Coming later', byStatus(info.facts, 'future'), 'area-' + id);
     const done = byStatus(info.facts, 'done'), lost = info.facts.filter(f => ['missed', 'locked'].includes(status(f)));
@@ -643,13 +681,12 @@
   }
 
   function renderMissables() {
-    const c = cur();
     const risky = FACTS.filter(isRisky);
     let html = `<h2>Missables and choices</h2><p class="muted small">Everything that can be lost for good, every mutually exclusive choice, and every point of no return. Saying these exist isn't a spoiler, so they're always listed by name.</p>`;
     const ponr = G.milestones.filter(m => m.pointOfNoReturn);
     if (ponr.length) {
       html += `<h2>Points of no return <span class="count">${ponr.length}</span></h2>`;
-      html += ponr.map(m => `<div class="card ${m.i > c ? 'red' : ''} small"><b>${esc(m.label)}</b>${m.i <= c ? ' <span class="muted">(passed)</span>' : ''}${m.warning ? `<p style="margin:4px 0 0">${esc(m.warning)}</p>` : ''}</div>`).join('');
+      html += ponr.map(m => `<div class="card ${has(m.id) ? '' : 'red'} small"><b>${esc(m.label)}</b>${has(m.id) ? ' <span class="muted">(passed)</span>' : ''}${m.warning ? `<p style="margin:4px 0 0">${esc(m.warning)}</p>` : ''}</div>`).join('');
     }
     html += section('Open now: act before they close', sortFacts(byStatus(risky, 'open')), { always: true, empty: 'Nothing missable is open right now.' });
     html += futureSection('Later in the game', byStatus(risky, 'future'), 'missables');
@@ -660,18 +697,22 @@
     return html;
   }
 
+  function stepChecklist(steps) {
+    // The "how to tell" text mentions items, so it stays folded: names only until asked.
+    return `<div class="steplist">${G.milestones.map(m => `<div class="step-row"><label><input type="checkbox" data-act="pick" value="${esc(m.id)}"${steps.has(m.id) ? ' checked' : ''}> <b>${esc(m.label)}</b></label>
+      ${m.check ? `<details class="src"><summary>How to tell</summary>${esc(m.check)}</details>` : ''}</div>`).join('')}</div>`;
+  }
+  const pickedSteps = () => [...document.querySelectorAll('input[data-act="pick"]:checked')].map(x => x.value);
+
   function renderMore() {
-    const c = cur();
-    const opts = G.milestones.map(m => `<option value="${esc(m.id)}"${m.i === c ? ' selected' : ''}>${m.i + 1}. ${esc(m.label)}</option>`).join('');
     const unverified = FACTS.filter(f => f.confidence !== 'confirmed').length;
     let html = '';
     if (!storageOK) html += `<div class="notice">This browser isn't saving progress (private browsing?). Export a backup before closing.</div>`;
-    html += `<h2>Where you are</h2><div class="card"><select id="msel" aria-label="Current milestone">${opts}</select>
-      <div class="row" style="margin-top:10px"><button class="btn primary" data-act="move">Set milestone</button></div>
-      <p class="muted small" style="margin:8px 0 0">Moving forward first checks whether anything would be locked.</p></div>`;
+    html += `<h2>Story progress</h2><div class="card"><p class="muted small">Tick what you've done, in whatever order you did it. Ticking a step also ticks what it needs. Saving new steps first checks whether anything gets locked.</p>
+      ${stepChecklist(STEPS)}<div class="row" style="margin-top:10px"><button class="btn primary" data-act="move">Save progress</button></div></div>`;
     html += `<h2>Spoilers</h2><div class="card"><label class="switch"><input type="checkbox" data-act="future"${S.s.future ? ' checked' : ''}> Always show upcoming content by name</label>
       <label class="switch" style="margin-top:10px"><input type="checkbox" data-act="markers"${S.s.markers ? ' checked' : ''}> Show maps that mark other items without blurring them</label>
-      <p class="muted small" style="margin:8px 0 0">Off: content past your milestone shows as a count until you tap "Show names". Hints are always one tier at a time.</p></div>`;
+      <p class="muted small" style="margin:8px 0 0">Off: content you haven't reached shows as a count until you tap "Show names". Hints are always one tier at a time.</p></div>`;
     html += `<h2>How hints work</h2><div class="card small">
       <p><b>1 Nudge:</b> what to look for, or which tool or time of day matters. No place.</p>
       <p><b>2 Area:</b> the sub-area, with a highlighted region on the map.</p>
@@ -685,50 +726,46 @@
       <p class="small muted">Progress is saved in this browser only. To move it to another device, export here and import there.</p>
       <div class="row"><button class="btn" data-act="export">Export code</button><button class="btn" data-act="import">Import code</button><button class="btn danger" data-act="reset">Reset progress</button></div></div>`;
     html += `<h2>About this data</h2><div class="card small">
-      <p>${FACTS.length} tracked entries, ${G.milestones.length} milestones, ${(G.areas || []).length} areas. ${unverified ? `${unverified} entries are marked unverified, meaning sources disagree or only one source was found.` : 'Every entry is confirmed by at least two sources.'}</p>
+      <p>${FACTS.length} tracked entries, ${G.milestones.length} story steps, ${(G.areas || []).length} areas. ${unverified ? `${unverified} entries are marked unverified, meaning sources disagree or only one source was found.` : 'Every entry is confirmed by at least two sources.'}</p>
       <p class="muted" style="margin:0">Researched ${esc(G.researchedOn || '')} for ${esc(G.platform || '')}. Each entry lists its sources.</p></div>`;
     return html;
   }
 
   function renderSetup() {
     const first = G.milestones[0];
-    const opts = G.milestones.map(m => `<option value="${esc(m.id)}">${m.i + 1}. ${esc(m.label)}</option>`).join('');
     return `<div class="hero" style="padding-top:22px"><h1 style="font-size:1.4rem">Where are you in the game?</h1>
       <p class="muted">This is asked once. It decides what the tracker shows, so nothing past your point is listed. You can change it any time under More.</p></div>
       <div class="card"><h3>Starting fresh</h3><p class="muted small">Begin at: ${esc(first.label)}.</p>
         <button class="btn primary" data-act="setup" data-to="${esc(first.id)}">I'm just starting</button></div>
       <div class="card"><h3>Already playing</h3>
-        <p class="muted small">Pick the last milestone you've reached. These are names of places and dungeons only.</p>
-        <select id="ssel" aria-label="Last milestone reached">${opts}</select>
-        <p class="muted small" id="scheck" style="margin:8px 0 0">${first.check ? 'How to tell: ' + esc(first.check) : ''}</p>
+        <p class="muted small">Tick the furthest thing you've done. Everything it needs is ticked for you. These are names of places and dungeons only.</p>
+        ${stepChecklist(new Set([first.id]))}
         <div class="row" style="margin-top:10px"><button class="btn primary" data-act="setup">Start from here</button></div></div>
       <div class="card"><h3>Have a backup code?</h3><p class="muted small">Restore progress you exported on another device.</p>
         <button class="btn" data-act="import">Import code</button></div>`;
   }
 
   // ---------------------------------------------------------------- actions
-  function setMilestone(id) {
-    S.m = id; save(); render();
-    toast('Now at: ' + mlabel(id));
+  function setSteps(ids, message) {
+    S.st = ordered(withNeeds(ids)); if (!S.st.length) S.st = [G.milestones[0].id];
+    save(); render(); toast(message);
   }
-  function tryMove(id) {
-    if (!M[id]) return;
-    const c = cur(), t = M[id].i;
-    if (t <= c) return setMilestone(id);
-    const lost = sortFacts(FACTS.filter(f => status(f) === 'open' && closesAt(f) <= t));
-    const warns = G.milestones.slice(c + 1, t + 1).filter(m => m.pointOfNoReturn || m.warning);
-    if (!lost.length && !warns.length) {
-      S.m = id; save(); render();
-      toast(`Now at: ${mlabel(id)}. Nothing was locked.`);
-      return;
-    }
+  // Apply a new set of steps, warning first if the newly added ones lock anything.
+  function tryMove(ids) {
+    const target = withNeeds(ids);
+    const added = G.milestones.filter(m => target.has(m.id) && !has(m.id));
+    if (!added.length) return setSteps([...target], 'Progress saved');
+    const gone = new Set(added.map(m => m.id));
+    const lost = sortFacts(FACTS.filter(f => status(f) === 'open' && closesOf(f).some(id => gone.has(id))));
+    const warns = added.filter(m => m.pointOfNoReturn || m.warning);
+    if (!lost.length && !warns.length) return setSteps([...target], 'Saved. Nothing was locked.');
     let html = '';
     for (const m of warns) html += `<div class="card red small"><b>${esc(m.label)}</b>${m.pointOfNoReturn ? ' is a point of no return.' : ''}${m.warning ? `<p style="margin:4px 0 0">${esc(m.warning)}</p>` : ''}</div>`;
     if (lost.length) {
-      html += `<p>Moving to <b>${esc(mlabel(id))}</b> means these are gone for good:</p><ul>${lost.map(f =>
+      html += `<p>Doing <b>${esc(added.map(m => m.label).join(', '))}</b> means these are gone for good:</p><ul>${lost.map(f =>
         `<li><b>${esc(f.name)}</b> <span class="muted">· ${esc((TYPE[f.type] || {}).label || f.type)} · ${esc(AREA[f.area] ? AREA[f.area].name : f.area)}</span></li>`).join('')}</ul>`;
     }
-    html += `<div class="row"><button class="btn" data-act="close">Not yet</button><button class="btn primary" data-act="confirm-move" data-to="${esc(id)}">Move on anyway</button></div>`;
+    html += `<div class="row"><button class="btn" data-act="close">Not yet</button><button class="btn primary" data-act="confirm-move" data-to="${esc(ordered(target).join(' '))}">I've done it anyway</button></div>`;
     openDialog('Before you move on', html);
   }
   function refreshCards(id) {
@@ -803,9 +840,9 @@
         break;
       }
       case 'close': closeDialog(); break;
-      case 'advance': if (G.milestones[cur() + 1]) tryMove(G.milestones[cur() + 1].id); break;
-      case 'move': tryMove($('msel').value); break;
-      case 'confirm-move': closeDialog(); S.m = el.dataset.to; save(); render(); toast('Now at: ' + mlabel(S.m)); break;
+      case 'advance': tryMove([...S.st, el.dataset.to]); break;
+      case 'move': tryMove(pickedSteps()); break;
+      case 'confirm-move': closeDialog(); setSteps(el.dataset.to.split(' '), 'Progress saved'); break;
       case 'reveal': revealed.add(el.dataset.key); keepScroll(render); break;
       case 'nav': location.hash = el.dataset.to; break;
       case 'lgroup': listGroup = el.dataset.g; render(); break;
@@ -842,16 +879,15 @@
         } catch (err) { toast("That code didn't work"); }
         break;
       case 'setup': {
-        const id = el.dataset.to || ($('ssel') && $('ssel').value);
-        if (!M[id]) break;
-        S.m = id; firstRun = false; save(); location.hash = 'now'; render();
-        toast('Tracking from: ' + mlabel(id));
+        const ids = el.dataset.to ? [el.dataset.to] : pickedSteps();
+        if (!ids.length) { toast('Tick at least one step'); break; }
+        firstRun = false; location.hash = 'now'; setSteps(ids, 'Tracking started');
         break;
       }
       case 'reset':
         if (confirm('Reset all progress for this game in this browser?')) {
           try { localStorage.removeItem(STORE + G.slug); } catch (err) { /* nothing saved */ }
-          S = defaultState(); DONE = new Set(); firstRun = true; render(); toast('Progress reset');
+          S = defaultState(); sync(); firstRun = true; render(); toast('Progress reset');
         }
         break;
     }
@@ -859,9 +895,10 @@
   document.addEventListener('change', e => {
     if (e.target.dataset && e.target.dataset.act === 'future') { S.s.future = e.target.checked; save(); }
     if (e.target.dataset && e.target.dataset.act === 'markers') { S.s.markers = e.target.checked; save(); }
-    if (e.target.id === 'ssel') {
-      const m = M[e.target.value];
-      $('scheck').textContent = m && m.check ? 'How to tell: ' + m.check : '';
+    // Ticking a step ticks what it needs; unticking one unticks what depends on it.
+    if (e.target.dataset && e.target.dataset.act === 'pick') {
+      const on = e.target.checked, ids = on ? withNeeds([e.target.value]) : withDependents(e.target.value);
+      document.querySelectorAll('input[data-act="pick"]').forEach(x => { if (ids.has(x.value)) x.checked = on; });
     }
   });
   $('dlg').addEventListener('click', e => { if (e.target === $('dlg')) closeDialog(); });
@@ -882,7 +919,8 @@
     $('view').innerHTML = (views[tab] || renderNow)();
     const active = tab === 'area' ? 'areas' : (views[tab] ? tab : 'now');
     document.querySelectorAll('nav.tabs a').forEach(a => a.classList.toggle('on', a.dataset.tab === active));
-    $('where').textContent = mlabel(S.m);
+    const f = frontier();
+    $('where').textContent = f.length > 1 ? `${mlabel(f[f.length - 1].id)} +${f.length - 1}` : mlabel(f.length ? f[0].id : G.milestones[0].id);
   }
   window.addEventListener('hashchange', () => { render(); scrollTo(0, 0); });
 
@@ -892,7 +930,7 @@
     .then(data => {
       G = data.game; FACTS = data.facts || []; MAPS = data.maps || MAPS; COL = data.collection || null;
       (MAPS.worlds || []).forEach(w => { WORLD[w.id] = w; });
-      G.milestones.forEach((m, i) => { m.i = i; M[m.id] = m; });
+      G.milestones.forEach((m, i) => { m.i = i; m.needs = m.needs || (i ? [G.milestones[i - 1].id] : []); M[m.id] = m; });
       (G.areas || []).forEach(a => { AREA[a.id] = a; });
       (G.items || []).forEach(x => { ITEM[x.id] = x; });
       (G.types || []).forEach(t => { TYPE[t.id] = t; });
@@ -901,7 +939,7 @@
       FACTS.forEach((f, i) => { FACT[f.id] = f; ORDER[f.id] = i; if (f.group) (GROUPS[f.group] = GROUPS[f.group] || []).push(f); });
       S = loadState();
       if (!S) { S = defaultState(); firstRun = true; }
-      DONE = new Set(S.d);
+      sync();
       if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
       document.title = G.shortTitle || G.title;
       $('title').textContent = G.shortTitle || G.title;

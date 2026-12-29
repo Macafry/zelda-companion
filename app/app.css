@@ -276,3 +276,11 @@ ol.steps > li::marker { color: var(--gold); font-weight: 700; }
 .chain .s-open { background: var(--amber-bg); color: var(--amber); border-color: transparent; }
 .chain .s-later, .chain .s-lost { opacity: .5; }
 .chain .arrow { color: var(--muted); }
+
+/* story step checklist */
+.steplist { max-height: 50vh; overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
+.step-row { padding: 9px 10px; border-bottom: 1px solid var(--line); font-size: .92rem; }
+.step-row:last-child { border-bottom: 0; }
+.step-row label { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+.step-row input { width: 20px; height: 20px; flex: none; margin: 0; }
+.step-row details { margin: 2px 0 0 30px; }
