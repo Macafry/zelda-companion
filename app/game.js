@@ -1,0 +1,587 @@
+/* Game companion: renders any game's data.json (built from games/<slug>/).
+   No game-specific code lives here. Progress is kept in localStorage. */
+'use strict';
+(() => {
+  const STORE = 'companion:progress:';
+  const TIERS = ['Nudge', 'Area', 'Spot', 'Solution'];
+  const VALUE = { 3: 'Major', 2: 'Useful', 1: 'Minor' };
+  const DISC = { natural: 0, explore: 1, hidden: 2, obscure: 3 };
+  const GROUP_LABELS = {
+    health: 'Health', collectibles: 'Collectibles', quests: 'Side quests',
+    triggers: 'Hidden triggers', gear: 'Gear & upgrades', warnings: 'Warnings',
+  };
+
+  let G, FACTS = [], MAPS = { maps: [], landmarks: [] };
+  const M = {}, AREA = {}, ITEM = {}, TYPE = {}, FACT = {}, LM = {}, MAP = {}, GROUPS = {};
+  let S, DONE = new Set(), storageOK = true;
+  const expanded = new Set();   // fact ids expanded (this session)
+  const revealed = new Set();   // sections whose upcoming items are shown (this session)
+  let listGroup = 'all', listStatus = 'open';
+
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const titleCase = s => String(s).replace(/[-_]/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+
+  // ---------------------------------------------------------------- state
+  function defaultState() {
+    const m = G.defaultMilestone && M[G.defaultMilestone] ? G.defaultMilestone : G.milestones[0].id;
+    return { v: 1, m, d: [], h: {}, s: { future: false } };
+  }
+  function cleanState(s) {
+    const base = defaultState();
+    if (!s || typeof s !== 'object') return base;
+    return {
+      v: 1,
+      m: M[s.m] ? s.m : base.m,
+      d: Array.isArray(s.d) ? s.d.filter(x => typeof x === 'string') : [],
+      h: s.h && typeof s.h === 'object' ? s.h : {},
+      s: Object.assign(base.s, s.s && typeof s.s === 'object' ? s.s : {}),
+    };
+  }
+  function loadState() {
+    try { return cleanState(JSON.parse(localStorage.getItem(STORE + G.slug) || 'null')); }
+    catch (e) { storageOK = false; return defaultState(); }
+  }
+  function save() {
+    DONE = new Set(S.d);
+    try { localStorage.setItem(STORE + G.slug, JSON.stringify(S)); }
+    catch (e) { storageOK = false; toast('This browser is not saving progress'); }
+  }
+
+  // ---------------------------------------------------------------- facts
+  const cur = () => M[S.m].i;
+  const mi = id => (id && M[id]) ? M[id].i : null;
+  const mlabel = id => (M[id] ? M[id].label : id);
+  const opensAt = f => mi(f.window && f.window.opens) ?? 0;
+  const closesAt = f => { const c = mi(f.window && f.window.closes); return c == null ? Infinity : c; };
+  const groupOf = f => (TYPE[f.type] && TYPE[f.type].group) || 'other';
+  const nameOf = id => (ITEM[id] ? ITEM[id].name : FACT[id] ? FACT[id].name : titleCase(id));
+  const groupLabel = g => (G.groups && G.groups[g]) || GROUP_LABELS[g] || titleCase(g);
+  const isRisky = f => f.availability !== 'safe' || closesAt(f) !== Infinity;
+
+  function status(f) {
+    if (DONE.has(f.id)) return 'done';
+    if (f.group && (GROUPS[f.group] || []).some(o => o.id !== f.id && DONE.has(o.id))) return 'locked';
+    const c = cur();
+    if (c >= closesAt(f)) return 'missed';
+    if (opensAt(f) > c) return 'future';
+    return 'open';
+  }
+  function sortFacts(list) {
+    return list.slice().sort((a, b) =>
+      (closesAt(a) - closesAt(b) || 0) ||
+      (b.value || 0) - (a.value || 0) ||
+      (DISC[b.discover] || 0) - (DISC[a.discover] || 0) ||
+      opensAt(a) - opensAt(b) ||
+      String(a.name).localeCompare(String(b.name)));
+  }
+  const byStatus = (list, st) => list.filter(f => status(f) === st);
+
+  // ---------------------------------------------------------------- pieces
+  const badge = (text, cls = '') => `<span class="b ${cls}">${esc(text)}</span>`;
+
+  function badges(f, st) {
+    const out = [];
+    const t = TYPE[f.type];
+    out.push(badge(t ? t.label : titleCase(f.type)));
+    if (AREA[f.area]) out.push(badge(AREA[f.area].name));
+    if (f.time === 'night') out.push(badge('Night only', 'night'));
+    else if (f.time === 'day') out.push(badge('Daytime only'));
+    if (f.availability === 'missable') out.push(badge('Missable', 'red'));
+    else if (f.availability === 'choice') out.push(badge('Choice', 'violet'));
+    else if (f.availability === 'temporary') out.push(badge('Temporary', 'amber'));
+    if (f.postgame === false && f.availability === 'safe') out.push(badge('Before the ending', 'amber'));
+    if (f.discover === 'obscure') out.push(badge('Hidden trigger', 'amber'));
+    else if (f.discover === 'hidden') out.push(badge('Easy to miss', 'amber'));
+    if (f.confidence !== 'confirmed') out.push(badge('Unverified', 'amber'));
+    if (st === 'future') out.push(badge('Opens: ' + mlabel(f.window.opens)));
+    if (st === 'open' && closesAt(f) !== Infinity)
+      out.push(badge('Gone at: ' + mlabel(f.window.closes), closesAt(f) === cur() + 1 ? 'red' : 'amber'));
+    if (st === 'missed') out.push(badge('Missed', 'red'));
+    if (st === 'locked') out.push(badge('Other choice taken'));
+    return out.join('');
+  }
+
+  function card(f) {
+    const st = status(f), open = expanded.has(f.id);
+    const stars = f.value ? '★'.repeat(f.value) : '';
+    return `<article class="fact st-${st}${open ? ' open' : ''}" data-id="${esc(f.id)}">
+      <div class="head">
+        <button class="tick" data-act="done" aria-label="Mark ${esc(f.name)} done" aria-pressed="${st === 'done'}"></button>
+        <div class="main" data-act="expand">
+          <div class="name"><span>${esc(f.name)}</span><span class="val" title="${esc(VALUE[f.value] || '')}">${stars}</span></div>
+          <div class="badges">${badges(f, st)}</div>
+          ${f.summary ? `<p class="sum">${esc(f.summary)}</p>` : ''}
+        </div>
+        <span class="chev" data-act="expand" aria-hidden="true">›</span>
+      </div>
+      ${open ? `<div class="body">${body(f)}</div>` : ''}
+    </article>`;
+  }
+
+  function windowText(f) {
+    const o = f.window && f.window.opens, c = f.window && f.window.closes;
+    const from = o ? `From ${esc(mlabel(o))}` : 'From the start';
+    return c ? `${from}; gone once you reach ${esc(mlabel(c))}` : `${from}; never closes`;
+  }
+
+  function body(f) {
+    const rows = [];
+    if (f.giver) rows.push(['From', esc(f.giver)]);
+    if (f.reward) rows.push(['Reward', esc(f.reward)]);
+    if (f.requires && f.requires.length) rows.push(['Needs', f.requires.map(r => esc(nameOf(r))).join(', ')]);
+    rows.push(['Window', windowText(f)]);
+    if (f.postgame === true) rows.push(['After ending', 'Still obtainable']);
+    if (f.postgame === false) rows.push(['After ending', 'Not obtainable. Get it before the ending']);
+    if (f.group) {
+      const others = (GROUPS[f.group] || []).filter(o => o.id !== f.id).map(o => esc(o.name));
+      if (others.length) rows.push(['Choice', `Picking this rules out: ${others.join(', ')}`]);
+    }
+    let html = `<dl class="meta">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;
+    if (f.conflict) html += `<p class="conflict">Unverified: ${esc(f.conflict)}</p>`;
+
+    const tier = Math.max(0, Math.min(Number(S.h[f.id]) || 0, 4));
+    const hints = Array.isArray(f.hints) ? f.hints : [];
+    html += '<div class="hints">';
+    for (let i = 0; i < tier && i < hints.length; i++) {
+      html += `<div class="hint t${i + 1}"><div class="tier">${i + 1} · ${TIERS[i]}</div>${hintHTML(hints[i])}${visualFor(f, i + 1)}</div>`;
+    }
+    if (tier < Math.min(4, hints.length)) {
+      const label = tier === 0 ? 'Show a nudge' : tier === 3 ? 'Show the full solution' : 'Stronger hint';
+      html += `<div class="row"><button class="btn" data-act="hint">${label} (${tier + 1}/4)</button>`;
+      if (tier > 0) html += `<button class="btn ghost" data-act="unhint">Hide hints</button>`;
+      html += '</div>';
+    } else if (tier > 0) {
+      html += `<button class="btn ghost" data-act="unhint">Hide hints</button>`;
+    }
+    html += '</div>';
+
+    if (f.sources && f.sources.length) {
+      html += `<details class="src"><summary>${f.sources.length} source${f.sources.length > 1 ? 's' : ''} · ${esc(f.confidence || 'uncertain')} <span class="muted">(pages may show other spoilers)</span></summary><ul>${
+        f.sources.map(s => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.name || s.url)}</a></li>`).join('')}</ul></details>`;
+    }
+    return html;
+  }
+
+  function hintHTML(text) {
+    return esc(text).replace(/\{lm:([a-z0-9-]+)\}/g, (_, id) =>
+      `<button class="lm" data-act="lm" data-lm="${id}">⌖ ${esc(LM[id] ? LM[id].name : titleCase(id))}</button>`);
+  }
+
+  function visualFor(f, tier) {
+    const v = f.visual;
+    if (!v || !v.map) return '';
+    if (tier === 2 && v.region) return mapFigure(v.map, { region: v.region });
+    if (tier === 3 && (v.pin || v.region)) {
+      let html = mapFigure(v.map, { pin: v.pin, region: v.pin ? null : v.region });
+      if (v.image) html += `<figure class="mapfig"><img src="${esc(v.image)}" alt="Screenshot" loading="lazy"></figure>`;
+      return html;
+    }
+    return '';
+  }
+
+  function mapFigure(mapId, marks = {}, interactive = true) {
+    const m = MAP[mapId];
+    if (!m) return `<p class="muted small">No map of this place yet.</p>`;
+    const W = m.width || 1000, H = m.height || 1000, s = W / 70;
+    let svg = '';
+    if (marks.region) {
+      const r = marks.region;
+      svg += `<circle cx="${r.x * W}" cy="${r.y * H}" r="${(r.r || 0.1) * W}" fill="rgba(227,181,77,.20)" stroke="#e3b54d" stroke-width="${W / 260}" stroke-dasharray="${W / 90} ${W / 130}"/>`;
+    }
+    for (const l of marks.landmarks || []) {
+      svg += `<circle cx="${l.x * W}" cy="${l.y * H}" r="${s * 0.45}" fill="#7cc7e8" stroke="#08141a" stroke-width="${s / 5}"/>`;
+      if (marks.labels) svg += `<text x="${l.x * W + s * 0.7}" y="${l.y * H + s * 0.35}" font-size="${s * 1.1}" fill="#fff" stroke="#000" stroke-width="${s / 4}" paint-order="stroke" font-family="sans-serif">${esc(l.name)}</text>`;
+    }
+    if (marks.pin) {
+      const p = marks.pin;
+      svg += `<circle cx="${p.x * W}" cy="${p.y * H}" r="${s * 1.9}" fill="none" stroke="#ee7a72" stroke-width="${s / 3}" opacity=".75"/>`
+           + `<circle cx="${p.x * W}" cy="${p.y * H}" r="${s * 0.75}" fill="#ee7a72" stroke="#fff" stroke-width="${s / 4}"/>`;
+    }
+    const cap = esc(m.title) + (marks.pin && marks.pin.approx ? ' · pin is approximate' : '');
+    const attrs = interactive ? ` data-act="map" data-map="${esc(mapId)}" data-marks="${esc(JSON.stringify(marks))}"` : '';
+    return `<figure class="mapfig"${attrs}><img src="${esc(m.file)}" alt="${esc(m.title)} map" width="${W}" height="${H}" loading="lazy">`
+      + `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">${svg}</svg><figcaption class="cap">${cap}</figcaption></figure>`;
+  }
+
+  function section(title, facts, opts = {}) {
+    if (!facts.length && !opts.always) return '';
+    const head = `<h2>${esc(title)} <span class="count">${facts.length}</span></h2>`;
+    const intro = opts.intro ? `<p class="muted small">${opts.intro}</p>` : '';
+    const list = facts.length ? facts.map(card).join('') : `<p class="empty">${esc(opts.empty || 'Nothing here.')}</p>`;
+    return head + intro + list;
+  }
+
+  function futureSection(title, facts, key) {
+    if (!facts.length) return '';
+    if (S.s.future || revealed.has(key)) return section(title, sortFacts(facts));
+    return `<h2>${esc(title)} <span class="count">${facts.length}</span></h2>
+      <p class="muted small">${facts.length} later in the game. Hidden so you only see what you've reached. <button class="link" data-act="reveal" data-key="${esc(key)}">Show names</button></p>`;
+  }
+
+  // ---------------------------------------------------------------- views
+  function renderNow() {
+    const c = cur(), here = G.milestones[c], next = G.milestones[c + 1];
+    const open = FACTS.filter(f => status(f) === 'open');
+    const shown = new Set();
+    const take = list => { const out = sortFacts(list.filter(f => !shown.has(f.id))); out.forEach(f => shown.add(f.id)); return out; };
+
+    const closingNext = take(open.filter(f => closesAt(f) === c + 1));
+    const choices = take(open.filter(f => f.availability === 'choice'));
+    const closingLater = take(open.filter(f => closesAt(f) !== Infinity));
+    const easyMiss = take(open.filter(f => f.discover === 'hidden' || f.discover === 'obscure'));
+    const gear = take(open.filter(f => groupOf(f) === 'gear' && (f.value || 0) >= 2));
+
+    let html = '';
+    if (!FACTS.length) html += `<div class="notice">Research is still in progress. There are no tracked entries yet.</div>`;
+    html += `<div class="card"><div class="eyebrow">You are here</div><div class="big">${esc(here.label)}</div>
+      ${here.check ? `<p class="muted small">${esc(here.check)}</p>` : ''}
+      <div class="row" style="margin-top:8px">
+        ${next ? `<button class="btn primary" data-act="advance">I've reached: ${esc(next.label)}</button>` : '<span class="muted">This is the last milestone.</span>'}
+        <button class="btn" data-act="nav" data-to="more">Change</button>
+      </div></div>`;
+
+    if (next) {
+      const ponr = next.pointOfNoReturn || next.warning;
+      if (ponr) html += `<div class="card red"><h3>${next.pointOfNoReturn ? 'Point of no return ahead' : 'Before you move on'}</h3><p>${esc(next.warning || 'Once you reach the next milestone, earlier content may not be reachable.')}</p></div>`;
+      html += closingNext.length
+        ? `<div class="card red"><h3>Advancing locks ${closingNext.length} thing${closingNext.length > 1 ? 's' : ''}</h3><p class="small">These are gone once you reach <b>${esc(next.label)}</b>. They're listed below.</p></div>`
+        : `<div class="card green"><h3>Advancing locks nothing</h3><p class="small">Nothing you can get now is lost by reaching <b>${esc(next.label)}</b>.</p></div>`;
+      if (next.prep) html += `<div class="card"><h3>Ready for what's next?</h3><p class="small">${esc(next.prep)}</p></div>`;
+    }
+
+    html += section('Gone at the next milestone', closingNext);
+    html += section('Choices open now', choices, { intro: 'Mutually exclusive. Picking one rules out the others.' });
+    html += section('Missable later', closingLater, { intro: 'Not urgent yet, but these close at a later milestone.' });
+    html += section('Easy to miss, open now', easyMiss, { intro: 'Things you might not find just by exploring.' });
+    html += section('Gear worth getting now', gear);
+
+    const rest = open.filter(f => !shown.has(f.id));
+    const byArea = {};
+    rest.forEach(f => { (byArea[f.area] = byArea[f.area] || []).push(f); });
+    const areaIds = Object.keys(byArea).sort((a, b) => byArea[b].length - byArea[a].length);
+    html += `<h2>Everything else open now <span class="count">${rest.length}</span></h2>`;
+    html += areaIds.length
+      ? `<div class="arealist">${areaIds.map(id => `<a class="area" href="#area/${encodeURIComponent(id)}"><span class="dot grey"></span><div><div class="n">${esc(AREA[id] ? AREA[id].name : id)}</div><div class="s">${byArea[id].length} open</div></div><span class="go">›</span></a>`).join('')}</div>`
+      : `<p class="empty">Nothing else open right now.</p>`;
+    return html;
+  }
+
+  function areaInfo(a) {
+    const c = cur();
+    const facts = FACTS.filter(f => f.area === a.id);
+    const open = facts.filter(f => status(f) === 'open');
+    const urgent = open.filter(f => closesAt(f) === c + 1);
+    const later = open.filter(f => closesAt(f) !== Infinity && closesAt(f) > c + 1);
+    const unverified = open.filter(f => f.confidence !== 'confirmed').length;
+    const next = G.milestones[c + 1];
+    let level, short, verdict;
+    if (urgent.length) {
+      level = 'red'; short = `${urgent.length} gone after the next milestone`;
+      verdict = `Not yet. ${urgent.length} thing${urgent.length > 1 ? 's' : ''} here ${urgent.length > 1 ? 'are' : 'is'} gone once you reach ${next ? next.label : 'the next milestone'}.`;
+    } else if (later.length) {
+      const soonest = Math.min(...later.map(closesAt));
+      level = 'amber'; short = `${open.length} open · ${later.length} missable later`;
+      verdict = `Yes, for now. ${later.length} missable thing${later.length > 1 ? 's' : ''} here stay${later.length > 1 ? '' : 's'} available until ${G.milestones[soonest].label}.`;
+    } else if (open.length) {
+      level = 'grey'; short = `${open.length} open · safe to come back`;
+      verdict = `Yes. ${open.length} thing${open.length > 1 ? 's' : ''} left here, and you can come back for all of them.`;
+    } else {
+      level = 'green'; short = 'Nothing left here for now';
+      verdict = "Yes. You've got everything available here for now.";
+    }
+    if (unverified) verdict += ` (${unverified} of these ${unverified > 1 ? 'are' : 'is'} unverified.)`;
+    return { facts, open, urgent, level, short, verdict };
+  }
+
+  function renderAreas() {
+    const c = cur();
+    const reached = (G.areas || []).filter(a => (mi(a.opens) ?? 0) <= c);
+    const ahead = (G.areas || []).filter(a => (mi(a.opens) ?? 0) > c);
+    let html = '<h2>Can I safely leave?</h2><p class="muted small">Leaving an area is safe unless something there closes at the next milestone. Tap an area for its checklist.</p>';
+    let lastGroup = null;
+    html += '<div class="arealist">';
+    for (const a of reached) {
+      if (a.group && a.group !== lastGroup) { html += `<div class="grouphead">${esc(a.group)}</div>`; lastGroup = a.group; }
+      const info = areaInfo(a);
+      html += `<a class="area" href="#area/${encodeURIComponent(a.id)}"><span class="dot ${info.level}"></span><div><div class="n">${esc(a.name)}</div><div class="s">${esc(info.short)}</div></div><span class="go">›</span></a>`;
+    }
+    html += '</div>';
+    if (ahead.length) {
+      html += S.s.future || revealed.has('areas')
+        ? `<h2>Not reached yet <span class="count">${ahead.length}</span></h2><div class="arealist">${ahead.map(a => `<a class="area" href="#area/${encodeURIComponent(a.id)}"><span class="dot grey"></span><div><div class="n">${esc(a.name)}</div><div class="s">Opens at ${esc(mlabel(a.opens))}</div></div><span class="go">›</span></a>`).join('')}</div>`
+        : `<p class="muted small" style="margin-top:16px">${ahead.length} more areas later in the game. <button class="link" data-act="reveal" data-key="areas">Show names</button></p>`;
+    }
+    return html;
+  }
+
+  function renderArea(id) {
+    const a = AREA[id];
+    if (!a) return '<p class="empty">Unknown area.</p>';
+    const c = cur(), info = areaInfo(a);
+    let html = `<p style="margin-top:14px"><a href="#areas">‹ All areas</a></p><h2 style="font-size:1.3rem;margin-top:6px">${esc(a.name)}</h2>`;
+    html += `<div class="card ${info.level === 'grey' ? '' : info.level}"><div class="eyebrow">Can I safely leave?</div><p style="margin:0">${esc(info.verdict)}</p></div>`;
+    for (const ch of a.changes || []) {
+      const at = mi(ch.at);
+      if (at == null) continue;
+      if (at > c) html += `<div class="card amber small"><b>Changes at ${esc(mlabel(ch.at))}:</b> ${esc(ch.note)}</div>`;
+      else html += `<div class="card small"><b>Changed at ${esc(mlabel(ch.at))}:</b> ${esc(ch.note)}</div>`;
+    }
+    const maps = (a.maps || []).filter(mid => MAP[mid]);
+    if (maps.length) {
+      html += `<div class="row" style="margin:6px 0">${maps.map(mid => `<button class="btn" data-act="mapall" data-map="${esc(mid)}">Map: ${esc(MAP[mid].title)}</button>`).join('')}</div>`;
+    }
+    html += section('Gone at the next milestone', sortFacts(info.urgent));
+    html += section('Open now', sortFacts(info.open.filter(f => !info.urgent.includes(f))), { always: true, empty: 'Nothing open here right now.' });
+    html += futureSection('Coming later', byStatus(info.facts, 'future'), 'area-' + id);
+    const done = byStatus(info.facts, 'done'), lost = info.facts.filter(f => ['missed', 'locked'].includes(status(f)));
+    html += section('Missed', lost);
+    if (done.length) html += revealed.has('done-' + id)
+      ? section('Done', done)
+      : `<p class="muted small">${done.length} done. <button class="link" data-act="reveal" data-key="done-${esc(id)}">Show</button></p>`;
+    return html;
+  }
+
+  function renderLists() {
+    const groups = [...new Set((G.types || []).map(t => t.group).filter(Boolean))];
+    const gchips = ['all', ...groups, 'postgame'].map(g =>
+      `<button class="chip${listGroup === g ? ' on' : ''}" data-act="lgroup" data-g="${esc(g)}">${esc(g === 'all' ? 'All' : g === 'postgame' ? 'Postgame' : groupLabel(g))}</button>`).join('');
+    let html = `<div class="chips">${gchips}</div>`;
+
+    if (listGroup === 'postgame') {
+      const left = FACTS.filter(f => !['done', 'missed', 'locked'].includes(status(f)));
+      const before = left.filter(f => f.postgame === false);
+      const after = left.filter(f => f.postgame === true);
+      const unknown = left.filter(f => f.postgame == null);
+      if (G.postgameNote) html += `<div class="card small">${esc(G.postgameNote)}</div>`;
+      html += section('Get before the ending', sortFacts(before.filter(f => status(f) === 'open')), { intro: 'Not obtainable after the ending.' });
+      html += futureSection('Get before the ending (later in the game)', before.filter(f => status(f) === 'future'), 'pg-before');
+      html += section('Cleanup after the ending', sortFacts(after.filter(f => status(f) === 'open')), { intro: 'Safe to leave for after the main story.' });
+      html += futureSection('Cleanup after the ending (later in the game)', after.filter(f => status(f) === 'future'), 'pg-after');
+      html += section('Unknown after the ending', sortFacts(unknown));
+      return html;
+    }
+
+    const schips = [['open', 'Open now'], ['future', 'Upcoming'], ['done', 'Done'], ['missed', 'Missed'], ['all', 'All']]
+      .map(([k, l]) => `<button class="chip${listStatus === k ? ' on' : ''}" data-act="lstatus" data-s="${k}">${l}</button>`).join('');
+    html += `<div class="chips" style="padding-top:4px">${schips}</div>`;
+    const pool = FACTS.filter(f => listGroup === 'all' || groupOf(f) === listGroup);
+    const title = listGroup === 'all' ? 'Everything' : groupLabel(listGroup);
+    if (listStatus === 'future') return html + futureSection(title + ': upcoming', byStatus(pool, 'future'), 'list-' + listGroup);
+    if (listStatus === 'missed') return html + section(title + ': missed', sortFacts(pool.filter(f => ['missed', 'locked'].includes(status(f)))), { always: true, empty: 'Nothing missed.' });
+    if (listStatus === 'all') {
+      return html + section(title + ': open now', sortFacts(byStatus(pool, 'open')))
+        + futureSection(title + ': upcoming', byStatus(pool, 'future'), 'list-' + listGroup)
+        + section(title + ': done', sortFacts(byStatus(pool, 'done')))
+        + section(title + ': missed', sortFacts(pool.filter(f => ['missed', 'locked'].includes(status(f)))));
+    }
+    return html + section(`${title}: ${listStatus === 'open' ? 'open now' : 'done'}`, sortFacts(byStatus(pool, listStatus)), { always: true, empty: 'Nothing here.' });
+  }
+
+  function renderMissables() {
+    const c = cur();
+    const risky = FACTS.filter(isRisky);
+    let html = `<h2>Missables and choices</h2><p class="muted small">Everything that can be lost for good, every mutually exclusive choice, and every point of no return. Saying these exist isn't a spoiler, so they're always listed by name.</p>`;
+    const ponr = G.milestones.filter(m => m.pointOfNoReturn);
+    if (ponr.length) {
+      html += `<h2>Points of no return <span class="count">${ponr.length}</span></h2>`;
+      html += ponr.map(m => `<div class="card ${m.i > c ? 'red' : ''} small"><b>${esc(m.label)}</b>${m.i <= c ? ' <span class="muted">(passed)</span>' : ''}${m.warning ? `<p style="margin:4px 0 0">${esc(m.warning)}</p>` : ''}</div>`).join('');
+    }
+    html += section('Open now: act before they close', sortFacts(byStatus(risky, 'open')), { always: true, empty: 'Nothing missable is open right now.' });
+    html += futureSection('Later in the game', byStatus(risky, 'future'), 'missables');
+    html += section('Missed or ruled out', sortFacts(risky.filter(f => ['missed', 'locked'].includes(status(f)))));
+    const done = byStatus(risky, 'done');
+    if (done.length) html += revealed.has('miss-done') ? section('Done', done)
+      : `<p class="muted small">${done.length} done. <button class="link" data-act="reveal" data-key="miss-done">Show</button></p>`;
+    return html;
+  }
+
+  function renderMore() {
+    const c = cur();
+    const opts = G.milestones.map(m => `<option value="${esc(m.id)}"${m.i === c ? ' selected' : ''}>${m.i + 1}. ${esc(m.label)}</option>`).join('');
+    const unverified = FACTS.filter(f => f.confidence !== 'confirmed').length;
+    let html = '';
+    if (!storageOK) html += `<div class="notice">This browser isn't saving progress (private browsing?). Export a backup before closing.</div>`;
+    html += `<h2>Where you are</h2><div class="card"><select id="msel" aria-label="Current milestone">${opts}</select>
+      <div class="row" style="margin-top:10px"><button class="btn primary" data-act="move">Set milestone</button></div>
+      <p class="muted small" style="margin:8px 0 0">Moving forward first checks whether anything would be locked.</p></div>`;
+    html += `<h2>Spoilers</h2><div class="card"><label class="switch"><input type="checkbox" data-act="future"${S.s.future ? ' checked' : ''}> Always show upcoming content by name</label>
+      <p class="muted small" style="margin:8px 0 0">Off: content past your milestone shows as a count until you tap "Show names". Hints are always one tier at a time.</p></div>`;
+    html += `<h2>How hints work</h2><div class="card small">
+      <p><b>1 Nudge:</b> what to look for, or which tool or time of day matters. No place.</p>
+      <p><b>2 Area:</b> the sub-area, with a highlighted region on the map.</p>
+      <p><b>3 Spot:</b> the exact spot, with a pin.</p>
+      <p style="margin:0"><b>4 Solution:</b> full steps, including what happens.</p>
+      <p class="muted" style="margin:8px 0 0">Tap a ⌖ place name to see it on a map.</p></div>`;
+    if (MAPS.maps.length) {
+      html += `<h2>Maps</h2><div class="row">${MAPS.maps.map(m => `<button class="btn" data-act="mapall" data-map="${esc(m.id)}">${esc(m.title)}</button>`).join('')}</div>`;
+    }
+    html += `<h2>Backup</h2><div class="card">
+      <p class="small muted">Progress is saved in this browser only. To move it to another device, export here and import there.</p>
+      <div class="row"><button class="btn" data-act="export">Export code</button><button class="btn" data-act="import">Import code</button><button class="btn danger" data-act="reset">Reset progress</button></div></div>`;
+    html += `<h2>About this data</h2><div class="card small">
+      <p>${FACTS.length} tracked entries, ${G.milestones.length} milestones, ${(G.areas || []).length} areas. ${unverified ? `${unverified} entries are marked unverified, meaning sources disagree or only one source was found.` : 'Every entry is confirmed by at least two sources.'}</p>
+      <p class="muted" style="margin:0">Researched ${esc(G.researchedOn || '')} for ${esc(G.platform || '')}. Each entry lists its sources.</p></div>`;
+    return html;
+  }
+
+  // ---------------------------------------------------------------- actions
+  function setMilestone(id) {
+    S.m = id; save(); render();
+    toast('Now at: ' + mlabel(id));
+  }
+  function tryMove(id) {
+    if (!M[id]) return;
+    const c = cur(), t = M[id].i;
+    if (t <= c) return setMilestone(id);
+    const lost = sortFacts(FACTS.filter(f => status(f) === 'open' && closesAt(f) <= t));
+    const warns = G.milestones.slice(c + 1, t + 1).filter(m => m.pointOfNoReturn || m.warning);
+    if (!lost.length && !warns.length) {
+      S.m = id; save(); render();
+      toast(`Now at: ${mlabel(id)}. Nothing was locked.`);
+      return;
+    }
+    let html = '';
+    for (const m of warns) html += `<div class="card red small"><b>${esc(m.label)}</b>${m.pointOfNoReturn ? ' is a point of no return.' : ''}${m.warning ? `<p style="margin:4px 0 0">${esc(m.warning)}</p>` : ''}</div>`;
+    if (lost.length) {
+      html += `<p>Moving to <b>${esc(mlabel(id))}</b> means these are gone for good:</p><ul>${lost.map(f =>
+        `<li><b>${esc(f.name)}</b> <span class="muted">· ${esc((TYPE[f.type] || {}).label || f.type)} · ${esc(AREA[f.area] ? AREA[f.area].name : f.area)}</span></li>`).join('')}</ul>`;
+    }
+    html += `<div class="row"><button class="btn" data-act="close">Not yet</button><button class="btn primary" data-act="confirm-move" data-to="${esc(id)}">Move on anyway</button></div>`;
+    openDialog('Before you move on', html);
+  }
+  function refreshCards(id) {
+    const f = FACT[id];
+    if (!f) return;
+    document.querySelectorAll(`.fact[data-id="${CSS.escape(id)}"]`).forEach(el => { el.outerHTML = card(f); });
+  }
+  function toggleDone(id) {
+    if (DONE.has(id)) S.d = S.d.filter(x => x !== id);
+    else S.d.push(id);
+    save(); refreshCards(id);
+    const f = FACT[id];
+    if (f && f.group) (GROUPS[f.group] || []).forEach(o => refreshCards(o.id));
+  }
+
+  const b64e = s => btoa(String.fromCharCode(...new TextEncoder().encode(s)));
+  const b64d = s => new TextDecoder().decode(Uint8Array.from(atob(s.trim()), ch => ch.charCodeAt(0)));
+
+  function openDialog(title, html) {
+    $('dlg-title').textContent = title;
+    $('dlg-body').innerHTML = html;
+    const d = $('dlg');
+    if (!d.open) d.showModal();
+  }
+  function closeDialog() { const d = $('dlg'); if (d.open) d.close(); }
+
+  function showMap(mapId, marks) {
+    const m = MAP[mapId];
+    if (!m) return;
+    openDialog(m.title, `<div class="mapscroll" data-act="zoom">${mapFigure(mapId, marks, false)}</div><p class="muted small" style="margin-top:8px">Tap the map to zoom.${m.source ? ` Map: <a href="${esc(m.source.url)}" target="_blank" rel="noopener noreferrer">${esc(m.source.name || 'source')}</a>.` : ''}</p>`);
+  }
+  function showAllLandmarks(mapId) {
+    const lms = MAPS.landmarks.filter(l => l.map === mapId);
+    showMap(mapId, { landmarks: lms, labels: true });
+    if (lms.length) $('dlg-body').insertAdjacentHTML('beforeend', `<ul class="small">${lms.map(l => `<li><b>${esc(l.name)}</b>${l.inGame ? '' : ' <span class="muted">(not an in-game map name)</span>'}${l.look ? `: ${esc(l.look)}` : ''}</li>`).join('')}</ul>`);
+  }
+  function showLandmark(id) {
+    const l = LM[id];
+    if (!l) return toast('No map entry for that place yet');
+    showMap(l.map, { landmarks: [l], labels: true });
+    $('dlg-title').textContent = l.name;
+    $('dlg-body').insertAdjacentHTML('beforeend', `<p>${l.look ? esc(l.look) : ''}</p><p class="muted small">${l.inGame ? 'This name appears on the in-game map.' : 'This name is ours, not the game\'s.'}</p>`);
+  }
+
+  function toast(msg) {
+    const t = $('toast');
+    t.textContent = msg; t.classList.add('show');
+    clearTimeout(toast.timer); toast.timer = setTimeout(() => t.classList.remove('show'), 2600);
+  }
+
+  document.addEventListener('click', e => {
+    const el = e.target.closest('[data-act]');
+    if (!el) return;
+    const act = el.dataset.act;
+    const factEl = el.closest('.fact');
+    const fid = factEl && factEl.dataset.id;
+    const keepScroll = fn => { const y = scrollY; fn(); scrollTo(0, y); };
+    switch (act) {
+      case 'done': toggleDone(fid); break;
+      case 'expand': expanded.has(fid) ? expanded.delete(fid) : expanded.add(fid); refreshCards(fid); break;
+      case 'hint': S.h[fid] = Math.min(4, (Number(S.h[fid]) || 0) + 1); save(); expanded.add(fid); refreshCards(fid); break;
+      case 'unhint': delete S.h[fid]; save(); refreshCards(fid); break;
+      case 'lm': e.stopPropagation(); showLandmark(el.dataset.lm); break;
+      case 'map': try { showMap(el.dataset.map, JSON.parse(el.dataset.marks || '{}')); } catch (err) { showMap(el.dataset.map, {}); } break;
+      case 'mapall': showAllLandmarks(el.dataset.map); break;
+      case 'zoom': el.classList.toggle('zoom'); break;
+      case 'close': closeDialog(); break;
+      case 'advance': if (G.milestones[cur() + 1]) tryMove(G.milestones[cur() + 1].id); break;
+      case 'move': tryMove($('msel').value); break;
+      case 'confirm-move': closeDialog(); S.m = el.dataset.to; save(); render(); toast('Now at: ' + mlabel(S.m)); break;
+      case 'reveal': revealed.add(el.dataset.key); keepScroll(render); break;
+      case 'nav': location.hash = el.dataset.to; break;
+      case 'lgroup': listGroup = el.dataset.g; render(); break;
+      case 'lstatus': listStatus = el.dataset.s; render(); break;
+      case 'export':
+        openDialog('Export progress', `<p class="small">Copy this code and import it on another device or address.</p><textarea readonly id="xcode">${esc(b64e(JSON.stringify(S)))}</textarea><div class="row" style="margin-top:8px"><button class="btn primary" data-act="copy">Copy</button></div>`);
+        break;
+      case 'copy': {
+        const ta = $('xcode'); ta.select();
+        (navigator.clipboard ? navigator.clipboard.writeText(ta.value) : Promise.reject()).then(() => toast('Copied'), () => { document.execCommand('copy'); toast('Copied'); });
+        break;
+      }
+      case 'import':
+        openDialog('Import progress', `<p class="small">Paste an exported code. It replaces the progress saved in this browser.</p><textarea id="icode"></textarea><div class="row" style="margin-top:8px"><button class="btn primary" data-act="do-import">Import</button></div>`);
+        break;
+      case 'do-import':
+        try {
+          const raw = $('icode').value.trim();
+          const obj = JSON.parse(raw.startsWith('{') ? raw : b64d(raw));
+          S = cleanState(obj); save(); closeDialog(); render(); toast('Progress imported');
+        } catch (err) { toast("That code didn't work"); }
+        break;
+      case 'reset':
+        if (confirm('Reset all progress for this game in this browser?')) { S = defaultState(); save(); render(); toast('Progress reset'); }
+        break;
+    }
+  });
+  document.addEventListener('change', e => {
+    if (e.target.dataset && e.target.dataset.act === 'future') { S.s.future = e.target.checked; save(); }
+  });
+  $('dlg').addEventListener('click', e => { if (e.target === $('dlg')) closeDialog(); });
+
+  // ---------------------------------------------------------------- routing
+  function render() {
+    const [tab, arg] = (location.hash.slice(1) || 'now').split('/');
+    const views = {
+      now: renderNow, areas: renderAreas, area: () => renderArea(decodeURIComponent(arg || '')),
+      lists: renderLists, missables: renderMissables, more: renderMore,
+    };
+    $('view').innerHTML = (views[tab] || renderNow)();
+    const active = tab === 'area' ? 'areas' : (views[tab] ? tab : 'now');
+    document.querySelectorAll('nav.tabs a').forEach(a => a.classList.toggle('on', a.dataset.tab === active));
+    $('where').textContent = mlabel(S.m);
+  }
+  window.addEventListener('hashchange', () => { render(); scrollTo(0, 0); });
+
+  // ---------------------------------------------------------------- boot
+  fetch('data.json', { cache: 'no-cache' })
+    .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    .then(data => {
+      G = data.game; FACTS = data.facts || []; MAPS = data.maps || MAPS;
+      G.milestones.forEach((m, i) => { m.i = i; M[m.id] = m; });
+      (G.areas || []).forEach(a => { AREA[a.id] = a; });
+      (G.items || []).forEach(x => { ITEM[x.id] = x; });
+      (G.types || []).forEach(t => { TYPE[t.id] = t; });
+      (MAPS.maps || []).forEach(m => { MAP[m.id] = m; });
+      (MAPS.landmarks || []).forEach(l => { LM[l.id] = l; });
+      FACTS.forEach(f => { FACT[f.id] = f; if (f.group) (GROUPS[f.group] = GROUPS[f.group] || []).push(f); });
+      S = loadState(); DONE = new Set(S.d);
+      if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+      document.title = G.shortTitle || G.title;
+      $('title').textContent = G.shortTitle || G.title;
+      render();
+    })
+    .catch(err => { $('view').innerHTML = `<p class="empty">Couldn't load this game's data (${esc(err.message)}).</p>`; });
+})();

@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Game companions</title>
+<link rel="stylesheet" href="app/app.css?v=20261229174334">
+</head>
+<body style="padding-bottom:24px">
+<main class="wrap">
+  <div class="hero">
+    <h1>Game companions</h1>
+    <p class="muted">Spoiler-controlled trackers. Pick a game.</p>
+  </div>
+  <div class="games" id="games"><p class="muted">Loading…</p></div>
+</main>
+<script>
+'use strict';
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function progressFor(slug) {
+  try {
+    const p = JSON.parse(localStorage.getItem('companion:progress:' + slug) || 'null');
+    return p && Array.isArray(p.d) ? p.d.length : 0;
+  } catch (e) { return 0; }
+}
+fetch('games.json', {cache: 'no-cache'}).then(r => r.json()).then(games => {
+  const el = document.getElementById('games');
+  if (!games.length) { el.innerHTML = '<p class="muted">No games yet. Add one under games/&lt;slug&gt;/game.json.</p>'; return; }
+  el.innerHTML = games.map(g => {
+    const done = progressFor(g.slug);
+    return `<a class="game" href="${esc(g.slug)}/">
+      <h2>${esc(g.title)}</h2>
+      <div class="muted small">${esc(g.platform)}${g.researchedOn ? ' · researched ' + esc(g.researchedOn) : ''}</div>
+      <div class="small" style="margin-top:8px">${g.error ? '<span style="color:var(--red)">Data error</span>'
+        : `${g.facts} tracked entries${done ? ` · ${done} done on this device` : ''}`}</div>
+    </a>`;
+  }).join('');
+}).catch(() => { document.getElementById('games').innerHTML = '<p class="muted">Could not reach the server.</p>'; });
+</script>
+</body>
+</html>
