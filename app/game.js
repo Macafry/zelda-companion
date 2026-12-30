@@ -24,7 +24,7 @@
   const HEART = new Set();       // entries that give a heart or part of one
   const DEPS = {};               // fact id -> entries that need it first
   const shownPics = new Set();   // pictures the player asked to see (this session)
-  let PICS = {};                 // the private picture pack, if one was loaded in this browser
+  const pictureOf = f => (f.media && f.media.spot && f.media.spot.src ? f.media.spot : null);
 
   const $ = id => document.getElementById(id);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
@@ -140,7 +140,7 @@
     out.push(badge(t ? t.label : titleCase(f.type)));
     if (HEART.has(f.id)) out.push(badge('♥ Heart', 'heart'));
     if (maybeMine(f)) out.push(badge('Could be one of yours', 'heart solid'));
-    if (PICS[f.id]) out.push(badge('📷 Picture'));
+    if (pictureOf(f)) out.push(badge('📷 Picture'));
     if (AREA[f.area]) out.push(badge(AREA[f.area].name));
     if (f.time === 'night') out.push(badge('Night only', 'night'));
     else if (f.time === 'day') out.push(badge('Daytime only'));
@@ -204,8 +204,8 @@
 
     const tier = Math.max(0, Math.min(Number(S.h[f.id]) || 0, 4));
     const hints = Array.isArray(f.hints) ? f.hints : [];
-    if (PICS[f.id] && tier < 3) {
-      html += shownPics.has(f.id) ? picsHTML(f) : `<button class="btn" style="width:100%" data-act="pics">📷 Show me the spot</button>`;
+    if (pictureOf(f) && tier < 3) {
+      html += shownPics.has(f.id) ? mediaHTML(pictureOf(f)) : `<button class="btn" style="width:100%" data-act="pics">📷 Show me the spot</button>`;
     }
     html += '<div class="hints">';
     for (let i = 0; i < tier && i < hints.length; i++) {
@@ -238,9 +238,8 @@
     let html = '';
     if (tier === 2 && v.map && v.region) html += mapFigure(v.map, { region: v.region });
     if (tier === 3) {
-      html += picsHTML(f);
-      if (v.map && (v.pin || v.region)) html += mapFigure(v.map, { pin: v.pin, region: v.pin ? null : v.region });
       if (f.media && f.media.spot) html += mediaHTML(f.media.spot, 'What it looks like');
+      if (v.map && (v.pin || v.region)) html += mapFigure(v.map, { pin: v.pin, region: v.pin ? null : v.region });
     }
     return html;
   }
@@ -261,34 +260,6 @@
     return `<figure class="media"><img src="${esc(m.src)}" alt="${esc(m.alt || '')}" loading="lazy" referrerpolicy="no-referrer" data-act="zoomimg" onerror="this.closest('figure').classList.add('broken')">`
       + `<div class="broken-msg">This picture can't be shown here. <a href="${esc(m.page || m.src)}" target="_blank" rel="noopener noreferrer">View it on ${esc(m.credit || 'the source')}</a>.</div>`
       + `<figcaption class="mcap">${label ? esc(label) + ' · ' : ''}Picture: ${credit}</figcaption></figure>`;
-  }
-  // Pictures from the player's own pack: held in this browser only, never part of the site.
-  function picsHTML(f) {
-    return (PICS[f.id] || []).filter(p => /^data:image\//.test(p.data || '')).map(p =>
-      `<figure class="media"><img src="${esc(p.data)}" alt="${esc(p.caption || f.name)}" data-act="zoomimg">`
-      + `<figcaption class="mcap">${esc(p.caption || '')}${p.page ? ` · <a href="${esc(p.page)}" target="_blank" rel="noopener noreferrer">${esc(p.credit || 'source')}</a>` : ''}</figcaption></figure>`).join('');
-  }
-  function packDB(mode, run) {
-    return new Promise((ok, fail) => {
-      const req = indexedDB.open('companion-pictures', 1);
-      req.onupgradeneeded = () => req.result.createObjectStore('packs');
-      req.onerror = () => fail(req.error);
-      req.onsuccess = () => {
-        const tx = req.result.transaction('packs', mode), r = run(tx.objectStore('packs'));
-        tx.oncomplete = () => { req.result.close(); ok(r.result); };
-        tx.onerror = () => fail(tx.error);
-      };
-    });
-  }
-  async function loadPack(file) {
-    let pack;
-    try { pack = JSON.parse(await file.text()); } catch (e) { return toast("That file isn't a picture pack"); }
-    if (!pack || pack.game !== G.slug || !pack.pictures) return toast("That pack isn't for this game");
-    try {
-      await packDB('readwrite', st => st.put(pack.pictures, G.slug));
-      if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
-    } catch (e) { toast('Pictures loaded for now, but this browser is not saving them'); PICS = pack.pictures; return render(); }
-    PICS = pack.pictures; render(); toast(`Pictures loaded for ${Object.keys(PICS).length} entries`);
   }
   function tutorialHTML(f) {
     const t = f.tutorial;
@@ -801,9 +772,6 @@
   function renderMore() {
     const unverified = FACTS.filter(f => f.confidence !== 'confirmed').length;
     let html = '';
-    const nPics = Object.keys(PICS).length;
-    html += `<h2>Picture pack</h2><div class="card"><p class="small muted">${nPics ? `Pictures loaded for ${nPics} entries. They stay in this browser.` : 'Load your own picture file to see the spots. It stays in this browser and is never uploaded.'}</p>
-      <div class="row"><label class="btn">${nPics ? 'Replace' : 'Load picture file'}<input type="file" accept=".json,application/json" id="packfile" hidden></label>${nPics ? '<button class="btn ghost" data-act="droppack">Remove pictures</button>' : ''}</div></div>`;
     if (!storageOK) html += `<div class="notice">This browser isn't saving progress (private browsing?). Export a backup before closing.</div>`;
     html += `<h2>Story progress</h2><div class="card"><p class="muted small">Tick what you've done, in whatever order you did it. Ticking a step also ticks what it needs. Saving new steps first checks whether anything gets locked.</p>
       ${stepChecklist(STEPS)}<div class="row" style="margin-top:10px"><button class="btn primary" data-act="move">Save progress</button></div></div>`;
@@ -980,7 +948,6 @@
       }
       case 'zoomimg': openDialog(el.alt || 'Picture', `<img src="${esc(el.currentSrc || el.src)}" alt="${esc(el.alt)}" referrerpolicy="no-referrer" style="width:100%;border-radius:10px">`); break;
       case 'pics': shownPics.add(fid); refreshCards(fid); break;
-      case 'droppack': packDB('readwrite', st => st.delete(G.slug)).catch(() => {}); PICS = {}; render(); toast('Pictures removed'); break;
       case 'export':
         openDialog('Export progress', `<p class="small">Copy this code and import it on another device or address.</p><textarea readonly id="xcode">${esc(b64e(JSON.stringify(S)))}</textarea><div class="row" style="margin-top:8px"><button class="btn primary" data-act="copy">Copy</button></div>`);
         break;
@@ -1014,7 +981,6 @@
     }
   });
   document.addEventListener('change', e => {
-    if (e.target.id === 'packfile' && e.target.files[0]) loadPack(e.target.files[0]);
     if (e.target.dataset && e.target.dataset.act === 'future') { S.s.future = e.target.checked; save(); }
     if (e.target.dataset && e.target.dataset.act === 'markers') { S.s.markers = e.target.checked; save(); }
     // Ticking a step ticks what it needs; unticking one unticks what depends on it.
@@ -1069,7 +1035,6 @@
       S = loadState();
       if (!S) { S = defaultState(); firstRun = true; }
       sync();
-      packDB('readonly', st => st.get(G.slug)).then(p => { if (p) { PICS = p; render(); } }).catch(() => {});
       if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
       document.title = G.shortTitle || G.title;
       $('title').textContent = G.shortTitle || G.title;
