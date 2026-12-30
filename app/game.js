@@ -870,15 +870,25 @@
     if (!f) return;
     document.querySelectorAll(`.fact[data-id="${CSS.escape(id)}"]`).forEach(el => { el.outerHTML = card(f); });
   }
-  function toggleDone(id) {
+  // how: 'new' (just collected, so the meter goes up) or 'had' (one of the pieces already on it).
+  function toggleDone(id, how) {
     const ticking = !DONE.has(id);
+    // While pieces are unmatched a tick could mean either, so ask rather than guess.
+    if (ticking && !how && unmatched() > 0 && isPiece(id)) {
+      openDialog('Piece of Heart', `<p>Did you just get this one, or did you already have it?</p>
+        <div class="row"><button class="btn primary" data-act="piece" data-id="${esc(id)}" data-how="had">Already had it</button>
+        <button class="btn" data-act="piece" data-id="${esc(id)}" data-how="new">Just got it</button></div>
+        <p class="muted small" style="margin-top:10px">"Already had it" matches one of the pieces on your meter. "Just got it" adds one to your meter.</p>`);
+      return;
+    }
     if (ticking) S.d.push(id);
     else S.d = S.d.filter(x => x !== id);
     save();
     if (HEART.has(id)) {
       // A tick beyond what the meter showed is a newly found piece, so the meter goes up with it.
       if (ticking && S.claim != null && isPiece(id)) {
-        S.claim = Math.max(S.claim, lineStats(pieceLine()).have);
+        const hp = lineStats(pieceLine());
+        S.claim = Math.min(hp.total, Math.max(how === 'new' ? S.claim + 1 : S.claim, hp.have));
         save();
       }
       delete invMsg.hearts;
@@ -933,6 +943,7 @@
     const keepScroll = fn => { const y = scrollY; fn(); scrollTo(0, y); };
     switch (act) {
       case 'done': toggleDone(fid); break;
+      case 'piece': closeDialog(); toggleDone(el.dataset.id, el.dataset.how); break;
       case 'expand': expanded.has(fid) ? expanded.delete(fid) : expanded.add(fid); refreshCards(fid); break;
       case 'hint': S.h[fid] = Math.min(4, (Number(S.h[fid]) || 0) + 1); save(); expanded.add(fid); refreshCards(fid); break;
       case 'unhint': delete S.h[fid]; save(); refreshCards(fid); break;
