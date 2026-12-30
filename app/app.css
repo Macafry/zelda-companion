@@ -284,3 +284,16 @@ ol.steps > li::marker { color: var(--gold); font-weight: 700; }
 .step-row label { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
 .step-row input { width: 20px; height: 20px; flex: none; margin: 0; }
 .step-row details { margin: 2px 0 0 30px; }
+
+/* hearts have their own colour, apart from warnings */
+:root { --heart: #ff6fb5; }
+.fact.heart { border-left: 4px solid var(--heart); }
+.fact.heart.maybe { background: color-mix(in srgb, var(--heart) 16%, var(--panel)); border-color: var(--heart); }
+.b.heart { color: var(--heart); border-color: var(--heart); background: transparent; }
+.b.heart.solid { background: var(--heart); color: #2a0716; font-weight: 700; }
+.heartText { color: var(--heart); }
+nav.tabs a { position: relative; }
+nav.tabs a[data-count]::after {
+  content: attr(data-count); position: absolute; top: 5px; left: 56%; min-width: 17px; height: 17px; padding: 0 4px;
+  border-radius: 9px; background: var(--heart); color: #2a0716; font-size: .7rem; font-weight: 700; line-height: 17px; text-align: center;
+}

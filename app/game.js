@@ -21,6 +21,10 @@
   let areasView = 'list', worldSel = null;
   const invOpen = new Set();     // inventory lines expanded (this session)
   const invMsg = {};             // last message per inventory line
+  const HEART = new Set();       // entries that give a heart or part of one
+  const DEPS = {};               // fact id -> entries that need it first
+  const shownPics = new Set();   // pictures the player asked to see (this session)
+  let PICS = {};                 // the private picture pack, if one was loaded in this browser
 
   const $ = id => document.getElementById(id);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
@@ -67,6 +71,8 @@
       d: Array.isArray(s.d) ? s.d.filter(x => typeof x === 'string') : [],
       h: s.h && typeof s.h === 'object' ? s.h : {},
       s: Object.assign(base.s, s.s && typeof s.s === 'object' ? s.s : {}),
+      // Pieces of Heart on the player's meter, which can be more than they have matched to entries.
+      ...(Number.isInteger(s.claim) && s.claim >= 0 ? { claim: s.claim } : {}),
     };
   }
   // Returns null on a first visit (nothing saved yet), so the app can ask where the player is.
@@ -115,6 +121,16 @@
   }
   const byStatus = (list, st) => list.filter(f => status(f) === st);
 
+  // ---------------------------------------------------------------- hearts
+  const pieceLine = () => (COL && COL.hearts ? findLine(COL.hearts.pieces) : null);
+  // Pieces on the meter that aren't matched to a ticked entry yet.
+  function unmatched() {
+    const hp = pieceLine();
+    return hp && S.claim != null ? Math.max(0, S.claim - lineStats(hp).have) : 0;
+  }
+  const isPiece = id => !!(pieceLine() && pieceLine().members.some(m => m.fact === id));
+  const maybeMine = f => unmatched() > 0 && isPiece(f.id) && status(f) === 'open';
+
   // ---------------------------------------------------------------- pieces
   const badge = (text, cls = '') => `<span class="b ${cls}">${esc(text)}</span>`;
 
@@ -122,6 +138,9 @@
     const out = [];
     const t = TYPE[f.type];
     out.push(badge(t ? t.label : titleCase(f.type)));
+    if (HEART.has(f.id)) out.push(badge('♥ Heart', 'heart'));
+    if (maybeMine(f)) out.push(badge('Could be one of yours', 'heart solid'));
+    if (PICS[f.id]) out.push(badge('📷 Picture'));
     if (AREA[f.area]) out.push(badge(AREA[f.area].name));
     if (f.time === 'night') out.push(badge('Night only', 'night'));
     else if (f.time === 'day') out.push(badge('Daytime only'));
@@ -144,7 +163,8 @@
   function card(f) {
     const st = status(f), open = expanded.has(f.id);
     const stars = f.value ? '★'.repeat(f.value) : '';
-    return `<article class="fact st-${st}${open ? ' open' : ''}" data-id="${esc(f.id)}">
+    const heart = HEART.has(f.id) ? ' heart' + (maybeMine(f) ? ' maybe' : '') : '';
+    return `<article class="fact st-${st}${open ? ' open' : ''}${heart}" data-id="${esc(f.id)}">
       <div class="head">
         <button class="tick" data-act="done" aria-label="Mark ${esc(f.name)} done" aria-pressed="${st === 'done'}"></button>
         <div class="main" data-act="expand">
@@ -168,7 +188,9 @@
     const rows = [];
     if (f.giver) rows.push(['From', esc(f.giver)]);
     if (f.reward) rows.push(['Reward', esc(f.reward)]);
-    if (f.requires && f.requires.length) rows.push(['Needs', f.requires.map(r => esc(nameOf(r))).join(', ')]);
+    const link = o => `${esc(o.name)}${AREA[o.area] ? ` in <a href="#area/${esc(o.area)}">${esc(AREA[o.area].name)}</a>` : ''}`;
+    if (f.requires && f.requires.length) rows.push(['Needs', f.requires.map(r => (FACT[r] ? link(FACT[r]) : esc(nameOf(r)))).join(', ')]);
+    if (DEPS[f.id]) rows.push(['Then', `${DEPS[f.id].map(link).join(', ')} <span class="muted">(separate checkbox)</span>`]);
     rows.push(['Window', windowText(f)]);
     if (f.postgame === true) rows.push(['After ending', 'Still obtainable']);
     if (f.postgame === false) rows.push(['After ending', 'Not obtainable. Get it before the ending']);
@@ -177,10 +199,14 @@
       if (others.length) rows.push(['Choice', `Picking this rules out: ${others.join(', ')}`]);
     }
     let html = `<dl class="meta">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;
+    if (TYPE[f.type] && TYPE[f.type].tickWhen) html += `<p class="small"><b>${esc(TYPE[f.type].tickWhen)}</b></p>`;
     if (f.conflict) html += `<p class="conflict">Unverified: ${esc(f.conflict)}</p>`;
 
     const tier = Math.max(0, Math.min(Number(S.h[f.id]) || 0, 4));
     const hints = Array.isArray(f.hints) ? f.hints : [];
+    if (PICS[f.id] && tier < 3) {
+      html += shownPics.has(f.id) ? picsHTML(f) : `<button class="btn" style="width:100%" data-act="pics">📷 Show me the spot</button>`;
+    }
     html += '<div class="hints">';
     for (let i = 0; i < tier && i < hints.length; i++) {
       html += `<div class="hint t${i + 1}"><div class="tier">${i + 1} · ${TIERS[i]}</div>${i === 3 ? tutorialHTML(f) : hintHTML(hints[i])}${visualFor(f, i + 1)}</div>`;
@@ -212,6 +238,7 @@
     let html = '';
     if (tier === 2 && v.map && v.region) html += mapFigure(v.map, { region: v.region });
     if (tier === 3) {
+      html += picsHTML(f);
       if (v.map && (v.pin || v.region)) html += mapFigure(v.map, { pin: v.pin, region: v.pin ? null : v.region });
       if (f.media && f.media.spot) html += mediaHTML(f.media.spot, 'What it looks like');
     }
@@ -234,6 +261,34 @@
     return `<figure class="media"><img src="${esc(m.src)}" alt="${esc(m.alt || '')}" loading="lazy" referrerpolicy="no-referrer" data-act="zoomimg" onerror="this.closest('figure').classList.add('broken')">`
       + `<div class="broken-msg">This picture can't be shown here. <a href="${esc(m.page || m.src)}" target="_blank" rel="noopener noreferrer">View it on ${esc(m.credit || 'the source')}</a>.</div>`
       + `<figcaption class="mcap">${label ? esc(label) + ' · ' : ''}Picture: ${credit}</figcaption></figure>`;
+  }
+  // Pictures from the player's own pack: held in this browser only, never part of the site.
+  function picsHTML(f) {
+    return (PICS[f.id] || []).filter(p => /^data:image\//.test(p.data || '')).map(p =>
+      `<figure class="media"><img src="${esc(p.data)}" alt="${esc(p.caption || f.name)}" data-act="zoomimg">`
+      + `<figcaption class="mcap">${esc(p.caption || '')}${p.page ? ` · <a href="${esc(p.page)}" target="_blank" rel="noopener noreferrer">${esc(p.credit || 'source')}</a>` : ''}</figcaption></figure>`).join('');
+  }
+  function packDB(mode, run) {
+    return new Promise((ok, fail) => {
+      const req = indexedDB.open('companion-pictures', 1);
+      req.onupgradeneeded = () => req.result.createObjectStore('packs');
+      req.onerror = () => fail(req.error);
+      req.onsuccess = () => {
+        const tx = req.result.transaction('packs', mode), r = run(tx.objectStore('packs'));
+        tx.oncomplete = () => { req.result.close(); ok(r.result); };
+        tx.onerror = () => fail(tx.error);
+      };
+    });
+  }
+  async function loadPack(file) {
+    let pack;
+    try { pack = JSON.parse(await file.text()); } catch (e) { return toast("That file isn't a picture pack"); }
+    if (!pack || pack.game !== G.slug || !pack.pictures) return toast("That pack isn't for this game");
+    try {
+      await packDB('readwrite', st => st.put(pack.pictures, G.slug));
+      if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+    } catch (e) { toast('Pictures loaded for now, but this browser is not saving them'); PICS = pack.pictures; return render(); }
+    PICS = pack.pictures; render(); toast(`Pictures loaded for ${Object.keys(PICS).length} entries`);
   }
   function tutorialHTML(f) {
     const t = f.tutorial;
@@ -527,7 +582,10 @@
       const hc = findLine(h.containers), hp = findLine(h.pieces);
       if (hc && hp) {
         const a = lineStats(hc), b = lineStats(hp), per = h.perHeart || 4;
-        const now = h.base + a.have + Math.floor(b.have / per), extra = b.have % per;
+        const mine = S.claim != null ? S.claim : b.have;
+        const now = h.base + a.have + Math.floor(mine / per), extra = mine % per;
+        const todo = unmatched(), over = mine < b.have ? b.have - mine : 0;
+        const cands = todo ? sortFacts(b.ms.filter(m => m.f && m.st === 'open').map(m => m.f)) : [];
         const full = h.base + a.total + Math.floor(b.total / per);
         html += `<div class="card"><div class="eyebrow">Hearts</div><div class="big">${now}${extra ? ` <span class="muted small">+ ${extra}/${per} of a heart</span>` : ''} <span class="muted small">of ${full} at most</span></div>
           <p class="muted small">${a.open || b.open ? `Available now and not ticked: ${a.open ? `${a.open} Heart Container${a.open > 1 ? 's' : ''}` : ''}${a.open && b.open ? ', ' : ''}${b.open ? `${b.open} Piece${b.open > 1 ? 's' : ''} of Heart` : ''}.` : 'Nothing heart-related is waiting for you right now.'}</p>
@@ -535,7 +593,13 @@
           <label>and <input type="number" inputmode="numeric" min="0" max="${per - 1}" value="${extra}" id="hearts-p"> pieces</label>
           <button class="btn" data-act="hearts">Apply</button></div>
           <p class="muted small" style="margin:6px 0 0">As on your heart meter: full hearts, plus the pieces in the part-filled one.</p>
-          ${invMsg.hearts ? `<p class="notice" style="margin-top:8px">${esc(invMsg.hearts)}</p>` : ''}</div>`;
+          ${invMsg.hearts ? `<p class="notice" style="margin-top:8px">${esc(invMsg.hearts)}</p>` : ''}
+          ${over ? `<p class="notice" style="margin-top:8px">You've ticked ${over} more piece${over > 1 ? 's' : ''} than your meter shows. Untick what you don't have.</p>` : ''}</div>`;
+        if (todo) {
+          html += `<h2 class="heartText">● ${todo} piece${todo > 1 ? 's' : ''} to match <span class="count">${cands.length} could be yours</span></h2>
+            <p class="muted small">Tick the ones you've already got.${todo > cands.length ? ' There are fewer here than you need, so your story progress (under More) may be behind.' : ''}</p>
+            ${cands.map(card).join('')}`;
+        }
       }
     }
     html += `<p class="muted small">What a full inventory looks like, and where you stand. Things later in the game are greyed out by name only. Tap a line for its entries.</p>`;
@@ -618,14 +682,16 @@
       invMsg.hearts = `That's fewer than the ${h.base} you start with plus the ${containers} Heart Container${containers === 1 ? '' : 's'} from bosses at this point in your story progress. Check the numbers, or your story progress under More.`;
       return keepScrollRender();
     }
+    const hps = lineStats(hp);
+    if (total > hps.total) {
+      invMsg.hearts = `That works out to ${total} Pieces of Heart, and the game only has ${hps.total}. Check the numbers.`;
+      return keepScrollRender();
+    }
     for (const m of cs.ms) if (m.f && m.st === 'open' && !DONE.has(m.f.id)) S.d.push(m.f.id);
+    S.claim = total;
     save();
-    const ps = lineStats(hp);
-    const key = Object.keys(lineKeys()).find(k => lineByKey(k) === hp);
-    invOpen.add(key);
-    invMsg.hearts = `That's ${containers} Heart Container${containers === 1 ? '' : 's'} (ticked) and ${total} Piece${total === 1 ? '' : 's'} of Heart.`;
-    if (key) applyCount(key, total);
-    else keepScrollRender();
+    invMsg.hearts = `Saved: ${hearts} hearts and ${pieces} piece${pieces === 1 ? '' : 's'}. That's ${containers} Heart Container${containers === 1 ? '' : 's'} from bosses (ticked) and ${total} Piece${total === 1 ? '' : 's'} of Heart.`;
+    keepScrollRender();
   }
   function lineKeys() {
     const out = {};
@@ -735,6 +801,9 @@
   function renderMore() {
     const unverified = FACTS.filter(f => f.confidence !== 'confirmed').length;
     let html = '';
+    const nPics = Object.keys(PICS).length;
+    html += `<h2>Picture pack</h2><div class="card"><p class="small muted">${nPics ? `Pictures loaded for ${nPics} entries. They stay in this browser.` : 'Load your own picture file to see the spots. It stays in this browser and is never uploaded.'}</p>
+      <div class="row"><label class="btn">${nPics ? 'Replace' : 'Load picture file'}<input type="file" accept=".json,application/json" id="packfile" hidden></label>${nPics ? '<button class="btn ghost" data-act="droppack">Remove pictures</button>' : ''}</div></div>`;
     if (!storageOK) html += `<div class="notice">This browser isn't saving progress (private browsing?). Export a backup before closing.</div>`;
     html += `<h2>Story progress</h2><div class="card"><p class="muted small">Tick what you've done, in whatever order you did it. Ticking a step also ticks what it needs. Saving new steps first checks whether anything gets locked.</p>
       ${stepChecklist(STEPS)}<div class="row" style="margin-top:10px"><button class="btn primary" data-act="move">Save progress</button></div></div>`;
@@ -802,9 +871,20 @@
     document.querySelectorAll(`.fact[data-id="${CSS.escape(id)}"]`).forEach(el => { el.outerHTML = card(f); });
   }
   function toggleDone(id) {
-    if (DONE.has(id)) S.d = S.d.filter(x => x !== id);
-    else S.d.push(id);
-    save(); refreshCards(id);
+    const ticking = !DONE.has(id);
+    if (ticking) S.d.push(id);
+    else S.d = S.d.filter(x => x !== id);
+    save();
+    if (HEART.has(id)) {
+      // A tick beyond what the meter showed is a newly found piece, so the meter goes up with it.
+      if (ticking && S.claim != null && isPiece(id)) {
+        S.claim = Math.max(S.claim, lineStats(pieceLine()).have);
+        save();
+      }
+      delete invMsg.hearts;
+      return keepScrollRender();
+    }
+    refreshCards(id);
     const f = FACT[id];
     if (f && f.group) (GROUPS[f.group] || []).forEach(o => refreshCards(o.id));
   }
@@ -888,6 +968,8 @@
         break;
       }
       case 'zoomimg': openDialog(el.alt || 'Picture', `<img src="${esc(el.currentSrc || el.src)}" alt="${esc(el.alt)}" referrerpolicy="no-referrer" style="width:100%;border-radius:10px">`); break;
+      case 'pics': shownPics.add(fid); refreshCards(fid); break;
+      case 'droppack': packDB('readwrite', st => st.delete(G.slug)).catch(() => {}); PICS = {}; render(); toast('Pictures removed'); break;
       case 'export':
         openDialog('Export progress', `<p class="small">Copy this code and import it on another device or address.</p><textarea readonly id="xcode">${esc(b64e(JSON.stringify(S)))}</textarea><div class="row" style="margin-top:8px"><button class="btn primary" data-act="copy">Copy</button></div>`);
         break;
@@ -921,6 +1003,7 @@
     }
   });
   document.addEventListener('change', e => {
+    if (e.target.id === 'packfile' && e.target.files[0]) loadPack(e.target.files[0]);
     if (e.target.dataset && e.target.dataset.act === 'future') { S.s.future = e.target.checked; save(); }
     if (e.target.dataset && e.target.dataset.act === 'markers') { S.s.markers = e.target.checked; save(); }
     // Ticking a step ticks what it needs; unticking one unticks what depends on it.
@@ -947,6 +1030,8 @@
     $('view').innerHTML = (views[tab] || renderNow)();
     const active = tab === 'area' ? 'areas' : (views[tab] ? tab : 'now');
     document.querySelectorAll('nav.tabs a').forEach(a => a.classList.toggle('on', a.dataset.tab === active));
+    const inv = document.querySelector('nav.tabs a[data-tab="inventory"]'), todo = unmatched();
+    if (todo) inv.dataset.count = todo; else delete inv.dataset.count;
     const f = frontier();
     $('where').textContent = f.length > 1 ? `${mlabel(f[f.length - 1].id)} +${f.length - 1}` : mlabel(f.length ? f[0].id : G.milestones[0].id);
   }
@@ -965,9 +1050,15 @@
       (MAPS.maps || []).forEach(m => { MAP[m.id] = m; });
       (MAPS.landmarks || []).forEach(l => { LM[l.id] = l; });
       FACTS.forEach((f, i) => { FACT[f.id] = f; ORDER[f.id] = i; if (f.group) (GROUPS[f.group] = GROUPS[f.group] || []).push(f); });
+      for (const f of FACTS) for (const r of f.requires || []) if (FACT[r]) (DEPS[r] = DEPS[r] || []).push(f);
+      if (COL && COL.hearts) for (const label of [COL.hearts.containers, COL.hearts.pieces]) {
+        const line = findLine(label);
+        if (line) line.members.forEach(m => m.fact && HEART.add(m.fact));
+      }
       S = loadState();
       if (!S) { S = defaultState(); firstRun = true; }
       sync();
+      packDB('readonly', st => st.get(G.slug)).then(p => { if (p) { PICS = p; render(); } }).catch(() => {});
       if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
       document.title = G.shortTitle || G.title;
       $('title').textContent = G.shortTitle || G.title;
